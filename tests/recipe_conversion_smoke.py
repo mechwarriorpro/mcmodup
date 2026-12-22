@@ -35,7 +35,8 @@ def convert(root: Path, version: str, name: str, mod_id: str) -> tuple[Path, dic
     assert list((source / "mods").iterdir()) == [source / label] and not list((target / "mods").iterdir())
     before = {(base, path): file_digest(path) for base in (source, target) for path in base.rglob("*") if path.is_file()}
     result = subprocess.run([sys.executable, "-m", "mcmodup", "update-pack", str(source), "--target", str(target),
-                             "--mod", label, "--allow-recipe-preview", "--output-pack", str(output), "--json"], capture_output=True, text=True, timeout=80)
+                             "--mod", label, "--original-only", "--allow-recipe-preview", "--output-pack", str(output), "--json"],
+                            capture_output=True, text=True, timeout=80)
     if result.returncode:
         try:
             problems = "; ".join(json.loads(result.stdout)["problems"])
@@ -47,13 +48,14 @@ def convert(root: Path, version: str, name: str, mod_id: str) -> tuple[Path, dic
             direct = analyze(source / label, version).report()
         except ValueError as exc:
             direct = str(exc)
-        evidence = inventory(source, target).catalog()["rows"][0]
+        evidence = inventory(source, target, original_only=True).catalog()["rows"][0]
         raise AssertionError(f"{problems[:800]}\nAudit IDs {evidence['mods']}, version {evidence['minecraft']}; "
                              f"direct analysis: {direct}\nLegacy metadata: {meta}")
     assert before == {(base, path): file_digest(path) for base in (source, target) for path in base.rglob("*") if path.is_file()}
     report = json.loads((output / "update-report.json").read_text())
     assert report["staged"] and report["ready"] and not report["native_builds"] and not report["connector_required"]
-    assert report["mode"] == "automatic-recipe-preview" and not report["parity_verified"], report
+    assert report["original_only"] and report["mode"] == "automatic-recipe-preview" and not report["parity_verified"], report
+    assert report["selected"] == [label] and not report["include_native"] and not report["auto_addons"], report
     artifact, = report["files"]
     assert artifact["action"] == "convert" and artifact["from"] == f"convert/{label}" and set(artifact["ids"]) == {mod_id}
     assert artifact["conversion"]["preview"] and not artifact["conversion"]["parity_verified"]
@@ -65,9 +67,10 @@ def convert(root: Path, version: str, name: str, mod_id: str) -> tuple[Path, dic
         assert not any(path.endswith(".class") for path in jar.namelist()), "The converter must not copy any legacy code"
         assert json.loads(jar.read(PROVENANCE)) == artifact["conversion"]
         recipes = {name: json.loads(jar.read(name)) for name in jar.namelist() if name.startswith(f"data/{mod_id}/recipe/")}
-        assert len(recipes) == sum(artifact["conversion"]["recipes"].values()) > 0
+        expected_count = 5 if version == "1.7.10" else 1
+        assert len(recipes) == sum(artifact["conversion"]["recipes"].values()) == expected_count
 
-    notice(f"Original {version} converted", f"{name} -> {output_file.name}; generated {len(recipes)} recipe(s).")
+    notice(f"Original {version} converted", f"{name} -> {output_file.name}; generated {len(recipes)} recipe(s); SHA-256 {artifact['sha256']}.")
     return output, report
 
 

@@ -14,6 +14,7 @@ from mcmodup.native_pack import inventory, plan, stage
 from mcmodup.recipe_conversion import PROVENANCE, analyze
 from mcmodup.recipe_symbols import VanillaNames
 from mcmodup.classfiles import Symbol
+from test_cli import run_cli
 from test_convert import CatalogClass
 from test_native_pack import native, setup_platform
 from test_pack import jar, u2
@@ -307,3 +308,52 @@ class RecipeConversionTests(unittest.TestCase):
         self.assertTrue(update.report["ready"], update.problems)
         self.assertEqual(update.mods[0].path, existing)
         self.assertEqual(update.report["files"][0]["action"], "update")
+
+    def test_original_only_never_substitutes_a_native_jar(self):
+        source, target, out = (self.root / folder for folder in ("legacy", "target", "preview"))
+        setup_platform(source, "1.7.10")
+        setup_platform(target)
+        fixture = RecipeClass()
+        fixture.craft(shape=("WL",))
+        fixture.init("1.7.10")
+        label = "mods/Original.jar"
+        original = recipe_archive(source / label, fixture)
+        source_native = native(source, "lib/SourceReplacement.jar", "recipetest")
+        target_native = native(target, "mods/InstalledReplacement.jar", "recipetest")
+        command = ("update-pack", source, "--target", target, "--mod", label, "--output-pack", out, "--json")
+        fallback = plan(inventory(source, target), [label], output_pack=True).report
+        self.assertTrue(fallback["ready"])
+        self.assertEqual(fallback["files"][0]["action"], "update")
+        aliases = source / "mcmodup-updates.json"
+        aliases.write_text('{"recipetest":"another_id"}', encoding="utf-8")
+        before = {path: path.read_bytes() for path in (original, source_native, target_native, aliases)}
+
+        blocked = run_cli(*command, "--original-only")
+        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+        report = json.loads(blocked.stdout)
+        self.assertTrue(report["original_only"])
+        self.assertIn("--allow-recipe-preview", " ".join(report["problems"]))
+        self.assertFalse(report["files"] or out.exists())
+
+        converted = run_cli(*command, "--original-only", "--allow-recipe-preview")
+        self.assertEqual(converted.returncode, 0, converted.stderr or converted.stdout)
+        report = json.loads((out / "update-report.json").read_text())
+        self.assertTrue(report["staged"] and report["original_only"])
+        self.assertFalse(report["parity_verified"] or report["native_builds"])
+        row, = report["files"]
+        self.assertEqual((row["action"], row["from"], row["ids"]), ("convert", f"convert/{label}", {"recipetest": "2.0.1"}))
+        self.assertEqual(list((out / "mods").iterdir()), [out / row["file"]])
+        self.assertEqual(before, {path: path.read_bytes() for path in before})
+
+    def test_original_only_rejects_incompatible_arguments(self):
+        source, target, out = (self.root / folder for folder in ("legacy", "target", "preview"))
+        setup_platform(source, "1.7.10")
+        setup_platform(target)
+        for flag, value in (("--source-ports", self.root / "sources.json"), ("--include-native", "recipetest"),
+                            ("--id-map", self.root / "aliases.json"), ("--provider", "recipetest=" + "1" * 64), ("--output", out)):
+            with self.subTest(flag=flag):
+                result = run_cli("update-pack", source, "--target", target, "--original-only", flag, value)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("--original-only cannot use", result.stderr)
+                self.assertIn(flag, result.stderr)
+                self.assertFalse(out.exists())

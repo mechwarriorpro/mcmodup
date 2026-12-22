@@ -242,6 +242,7 @@ class UpdateInventory:
     conversions: dict[str, NativeMod] = field(default_factory=dict)
     conversion_issues: dict[str, str] = field(default_factory=dict)
     allow_recipe_preview: bool = False
+    original_only: bool = False
 
     def native_ids(self, item: LegacyEntry) -> set[str]:
         candidate = self.recipes.get(item.label)
@@ -279,6 +280,8 @@ class UpdateInventory:
                 reason = f"Translate {count} literal recipe{'s' if count != 1 else ''} from the original. Not a full-parity update."
                 if not self.allow_recipe_preview:
                     reason += " Requires --allow-recipe-preview with --output-pack."
+            elif self.original_only:
+                status, reason = "blocked", item.problem or "No supported automatic conversion from this archive."
             elif not item.problem and _has_partial_profile(item):
                 status, reason = "partial", "Only a partial conversion profile exists here. It is not a replacement or add-on compatible."
             else:
@@ -294,7 +297,7 @@ class UpdateInventory:
                          **({"conversion": conversion.conversion.report()} if status == "recipe-preview" else {})})
         return {"source": self.source.name, "target": self.target.name, "minecraft": MINECRAFT_VERSION,
                 "neoforge": self.target_platform.neoforge, "source_build_mode": self.build_options is not None,
-                "allow_recipe_preview": self.allow_recipe_preview,
+                "allow_recipe_preview": self.allow_recipe_preview, "original_only": self.original_only,
                 "source_bin": self.source_platform.report(),
                 "target_bin": self.target_platform.report(), "rows": rows, "warnings": self.warnings, "target_issues": self.target_issues}
 
@@ -364,7 +367,9 @@ def _aliases(path: Path | None) -> dict[str, str]:
 
 def inventory(source: Path, target: Path, build_options: BuildOptions | None = None, *,
               approved_sources: dict[str, SourcePort] | None = None, id_map: Path | None = None,
-              allow_recipe_preview: bool = False) -> UpdateInventory:
+              allow_recipe_preview: bool = False, original_only: bool = False) -> UpdateInventory:
+    if original_only and (build_options is not None or id_map is not None):
+        raise InputError("--original-only cannot use --source-ports or --id-map.")
     if build_options and allow_recipe_preview:
         raise InputError("Use recipe preview separately from reviewed source ports.")
     source, target = (path.expanduser().resolve() for path in (source, target))
@@ -392,6 +397,8 @@ def inventory(source: Path, target: Path, build_options: BuildOptions | None = N
     scanned = 0
     for root in bins:
         is_source, is_target = root == source, root == target
+        if original_only and not is_source:
+            continue  # Target supplies platform files, not mods or replacement candidates.
         runtime = dst_bin if is_target else src_bin
         platform_labels = {f.path for f in runtime.files} | ({f.path for f in src_bin.files} if is_source else set())
         local = sorted({*bins[root], *local_files(root, "mods"), *(local_files(root, "coremods") if is_source else ()),
@@ -401,7 +408,7 @@ def inventory(source: Path, target: Path, build_options: BuildOptions | None = N
             top = label.split("/", 1)[0]
             if label in platform_labels:
                 continue
-            active = is_target and top == "mods"
+            active = is_target and top == "mods" and not original_only
             old = is_source and top in {"mods", "coremods"}
             if not _archive(path):
                 if active:
@@ -423,6 +430,8 @@ def inventory(source: Path, target: Path, build_options: BuildOptions | None = N
                     warnings.append(f"Skipped local candidate {label!r}: {exc}")
                 continue
             if mod is not None:
+                if original_only:
+                    continue
                 if active:
                     installed.append(mod)
                     if not mod.target_evidence:
@@ -449,8 +458,8 @@ def inventory(source: Path, target: Path, build_options: BuildOptions | None = N
             providers[mod_id].append(mod)
     map_path = id_map.expanduser().resolve(strict=True) if id_map is not None else source / "mcmodup-updates.json"
     state = UpdateInventory(source, target, src_bin, dst_bin, entries, {}, providers, installed,
-                            target_legacy, passthrough, _aliases(map_path), warnings, issues, id_map=id_map,
-                            allow_recipe_preview=allow_recipe_preview)
+                            target_legacy, passthrough, {} if original_only else _aliases(map_path), warnings, issues,
+                            id_map=id_map, allow_recipe_preview=allow_recipe_preview, original_only=original_only)
     if build_options is None:
         _with_recipe_conversions(state)
     state.addons, state.legacy_declarations, state.legacy_binary = _legacy_graph(entries, libraries, runtime_owners)
@@ -507,6 +516,8 @@ def _with_recipe_conversions(state: UpdateInventory) -> None:
 def with_source_ports(state: UpdateInventory, options: BuildOptions, *,
                       approved_sources: dict[str, SourcePort] | None = None, id_map: Path | None = None) -> UpdateInventory:
     """Resolve trusted recipes against an existing inventory without rescanning its bytecode."""
+    if state.original_only:
+        raise InputError("--original-only cannot use reviewed source ports.")
     source_ports = load_ports(options) if approved_sources is None else approved_sources
     providers = defaultdict(list, {key: [mod for mod in mods if not mod.recipe] for key, mods in state.providers.items()})
     state = replace(state, providers=providers, build_options=options, approved_sources=source_ports, recipes={}, recipe_issues={})
@@ -609,8 +620,9 @@ class UpdatePlan:
         requirements, binary = self._legacy_evidence()
         resolution = replace(self.resolution, mods=tuple(self.mods)) if self.resolution else Resolution(tuple(self.mods))
         mode = ("native-source-build" if self.inventory.build_options else
-                "automatic-recipe-preview" if any(mod.conversion for mod in self.mods) else "native-neoforge")
-        return {"schema_version": 1, "mode": mode,
+                "automatic-recipe-preview" if any(mod.conversion for mod in self.mods) else
+                "original-only" if self.inventory.original_only else "native-neoforge")
+        return {"schema_version": 1, "mode": mode, "original_only": self.inventory.original_only,
                 "output_mode": "pack" if self.output_pack else "mods",
                 "instance_runtime": self.runtime.report() if self.runtime else None,
                 "connector_required": False, "native_builds": self.native_builds,
@@ -710,6 +722,8 @@ def _selected_id_conflicts(inventory: UpdateInventory, closure: set[str], hashes
 def plan(inventory: UpdateInventory, selections: list[str], *, output_pack: bool = False,
          pins: dict[str, str] | None = None, include_native: tuple[str, ...] | list[str] = ()) -> UpdatePlan:
     included = tuple(sorted(set(include_native)))
+    if inventory.original_only and (included or pins):
+        raise InputError("--original-only cannot use --include-native or --provider.")
     if included and not output_pack:
         raise InputError("--include-native requires --output-pack; a mods-folder swap already retains installed candidates.")
     if any(not MOD_ID.fullmatch(mod_id) for mod_id in included):
@@ -984,6 +998,8 @@ def stage_destination(state: UpdateInventory, output: Path) -> Path:
 def stage(update: UpdatePlan, output: Path) -> Path:
     if not (update.selected or update.include_native) or update.problems:
         raise InputError("Choose at least one mod and resolve all update blockers first.")
+    if update.inventory.original_only and (not update.output_pack or not update.mods or any(not mod.conversion for mod in update.mods)):
+        raise InputError("--original-only only stages generated previews into a fresh --output-pack.")
     output = stage_destination(update.inventory, output)
     for label, checksum in update.legacy_hashes.items():
         path = update.inventory.source / label

@@ -109,13 +109,76 @@ def voltz_dependencies(report: dict, source: Path) -> None:
              f"classes and {len(ambiguous)} whose JAR owner is ambiguous in this selection. Not a runtime linkage check.")
 
 
+def prepare_voltz(root: Path) -> None:
+    archive = root / "voltz.zip"
+    assert file_digest(archive) == "2eda607746a22edbf45612243adce37a876251e36d46c692a48344fe98eec84e"
+    # Exact member names only. Never extract the launcher, legacy runtime or configs.
+    with ZipFile(archive) as pack:
+        for member in VOLTZ_FILES:
+            (root / "legacy/mods/1.6.4" / Path(member).name).write_bytes(pack.read(member))
+
+
+def original_only(root: Path) -> None:
+    source, target = root / "legacy", root / "target"
+    assert not list((target / "mods").iterdir()) and not (target / "lib").exists(), "Test needs the stock target, without any controls"
+    prepare_voltz(root)
+    before = fingerprints(source, target)
+    for original in ORIGINALS:
+        assert before[source / original.label] == original.sha256, original
+
+    def isolate(name: str, selected: tuple[Original, ...]) -> Path:
+        isolated = root / "original-only-inputs" / name
+        for original in selected:
+            path = isolated / original.label
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / original.label, path)
+        return isolated
+
+    def attempt(name: str, pack: Path, selected: tuple[Original, ...]) -> tuple[dict, list[str]]:
+        labels = sorted(original.label for original in selected)
+        command = ["update-pack", pack, "--target", target, "--original-only"]
+        for label in labels:
+            command.extend(("--mod", label))
+        for preview in (False, True):
+            out = root / "original-only-output" / f"{name}-{'preview' if preview else 'default'}"
+            code, report = run(*command, "--output-pack", out, *(["--allow-recipe-preview"] if preview else []))
+            assert code == 1 and not report["ready"] and not out.exists(), report
+            assert report["original_only"] and report["mode"] == "original-only", report
+            assert report["selected"] == labels and report["neoforge"] == "21.1.267", report
+            assert report["instance_runtime"]["layout"] == "neoforge-server", report
+            assert not (report["include_native"] or report["files"] or report["native_builds"] or report["connector_required"]), report
+            assert not (report.get("staged") or report["parity_verified"] or report["gameplay_verified"]), report
+            assert all(report["legacy_archive_sha256"][original.label] == original.sha256 for original in selected), report
+            reasons = [next((reason.split(": recipe preview blocked: ", 1)[1] for reason in report["problems"]
+                             if reason.startswith(f"{original.label!r}: recipe preview blocked: Indexed ")), "")
+                       for original in selected]
+            assert all(reasons), report["problems"]
+        return report, reasons
+
+    lines = ["## Automatic updater: exact originals and empty NeoForge 21.1.267", "",
+             "| Original (tested on its own) | Result with and without recipe preview opt-in |", "| --- | --- |"]
+    for i, original in enumerate(ORIGINALS, 1):
+        name, selected = f"original-{i}", (original,)
+        pack = isolate(name, selected)
+        report, [reason] = attempt(name, pack, selected)
+        assert not report["auto_addons"] and fingerprints(pack) == {pack / original.label: original.sha256}
+        note(f"{original.name} {original.minecraft} automatic updater", f"Blocked; no JAR written. {reason}")
+        lines.append(f"| `{original.filename}` | Blocked (exit 1, no files). {reason} |")
+
+    for name, selected, pack in (("both-minechem", ORIGINALS[:2], isolate("both-minechem", ORIGINALS[:2])),
+                                 ("all-eight", ORIGINALS, source)):
+        report, _ = attempt(name, pack, selected)
+        conflict, = [row for row in report["legacy_selection_conflicts"] if row["id"] == "minechem"]
+        assert {row["archive"] for row in conflict["archives"]} == {original.label for original in ORIGINALS[:2]}, conflict
+        note(f"{name} original-only selection", "Blocked in both modes; distinct originals share the minechem mod ID. No JAR written.")
+    assert fingerprints(source, target) == before and not (root / "original-only-output").exists()
+    summary([*lines, "", "**0 of 8 isolated originals produced a JAR.** Both Minechem releases together and all eight as a pack were also blocked, "
+             "without modifying either input. No native control, source manifest, or Connector was used.", ""])
+
+
 def originals(root: Path) -> None:
     source, target = root / "legacy", root / "target"
-    assert file_digest(root / "voltz.zip") == "2eda607746a22edbf45612243adce37a876251e36d46c692a48344fe98eec84e"
-    # Exact member names only. Never extract the launcher, legacy runtime or configs.
-    with ZipFile(root / "voltz.zip") as pack:
-        for member in VOLTZ_FILES:
-            (source / "mods/1.6.4" / Path(member).name).write_bytes(pack.read(member))
+    prepare_voltz(root)
     assert {path.name for path in (target / "mods").iterdir()} == PACK_MODS
     before = fingerprints(source, target)
     for original in ORIGINALS:
@@ -224,10 +287,10 @@ neoForge.runs.create('gameTestServer') {{
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scratch", type=Path)
-    parser.add_argument("check", choices=("originals", "control"))
+    parser.add_argument("check", choices=("original-only", "originals", "control"))
     args = parser.parse_args()
     try:
-        {"originals": originals, "control": control}[args.check](args.scratch.resolve())
+        {"original-only": original_only, "originals": originals, "control": control}[args.check](args.scratch.resolve())
     except Exception:
         if os.environ.get("GITHUB_ACTIONS") == "true":
             note(f"Mixed legacy pack check failed ({args.check})", traceback.format_exc()[-5000:], level="error")

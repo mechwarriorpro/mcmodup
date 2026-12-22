@@ -234,6 +234,10 @@ $('stage').addEventListener('click', async () => {
       for (const warning of catalog.warnings) $('scan-items').append(element('li', '', warning));
     }
     if (!catalog.can_stage) $('stage-hint').textContent = 'Preview only. Run with --output-pack NEW_DIR or -o NEW_DIR to write files.';
+    if (catalog.original_only) {
+      $('intro-copy').textContent = 'Test recipe translation directly from an original archive. Local native replacements are excluded.';
+      $('stage-hint').textContent = 'Select one eligible recipe preview. Staging requires --allow-recipe-preview and a fresh --output-pack.';
+    }
     refresh();
   } catch (error) {
     notice(error.message, true);

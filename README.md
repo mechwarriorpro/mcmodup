@@ -27,10 +27,11 @@ Open the local URL to select legacy mods under `mods/` and `coremods/`. mcmodup 
 
 ```sh
 python3 -m mcmodup update-pack LegacyPack --target NeoForgePack \
-  --mod mods/Original.jar --allow-recipe-preview --output-pack .mcmodup/RecipePreview
+  --mod mods/Original.jar --original-only --allow-recipe-preview \
+  --output-pack .mcmodup/RecipePreview --json
 ```
 
-See [eligibility, limitations, and the runtime checks](docs/native-pack-updates.md#preview-automatic-recipe-translation). Without the opt-in, the updater will not stage a recipe preview or use one as a native provider.
+`--original-only` excludes local replacements from both packs, so a successful stage must come from the selected original (`action: convert` in `update-report.json`). Without `--allow-recipe-preview` it will not stage a preview. See [eligibility, limitations, and the runtime checks](docs/native-pack-updates.md#preview-automatic-recipe-translation).
 
 ## Build native mods and add-ons from reviewed source
 

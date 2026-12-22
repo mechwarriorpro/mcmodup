@@ -59,9 +59,12 @@ def supply(target: Path, native: Path):
 
 def experiment(source: Path, target: Path, label: str, artifact: Path, out: Path, sample: Sample) -> str:
     before = fingerprints(source, target)
-    code, report = run("update-pack", source, "--target", target, "--mod", label, "--output-pack", out)
+    native_source = target / "lib" / sample.native if sample.native else None
+    provided = native_source is not None and native_source.is_file()
+    mode = () if provided else ("--original-only", "--allow-recipe-preview")
+    code, report = run("update-pack", source, "--target", target, "--mod", label, "--output-pack", out, *mode)
     assert fingerprints(source, target) == before, "The updater changed an input"
-    assert report["selected"] == [label], report
+    assert report["selected"] == [label] and report["original_only"] == (not provided), report
     assert report["legacy_archive_sha256"][label] == before[artifact], report
     if code == 1:
         assert not report["ready"] and not out.exists() and report["problems"], report
@@ -71,10 +74,11 @@ def experiment(source: Path, target: Path, label: str, artifact: Path, out: Path
     [selection] = [row for row in report["files"] if sample.mod_id in row["ids"]]
     staged = out / selection["file"]
     assert file_digest(staged) == selection["sha256"] != before[artifact], report
-    native_source = target / "lib" / sample.native if sample.native else None
-    provided = native_source is not None and native_source.is_file()
     if provided:
-        assert selection["sha256"] == before[native_source], "The staged JAR is not the official native control"
+        assert selection["action"] == "update" and selection["sha256"] == before[native_source], selection
+    else:
+        assert selection["action"] == "convert" and selection["from"] == f"convert/{label}", selection
+        assert selection["conversion"]["source_sha256"] == before[artifact], selection
     boot(out, report["instance_runtime"]["launch"]["unix"])
     return f"{'Staged existing release' if provided else 'Produced JAR'} {selection['ids'][sample.mod_id]}; dedicated server booted"
 
@@ -115,6 +119,7 @@ def summarize(results: list[tuple[Sample, str, str, str]]) -> str:
     ran_automatic = sum(bare.startswith("Produced JAR") for _, _, bare, _ in results)
     lines = ["## Unassisted legacy update sample", "",
              f"**{ran_automatic}/{len(results)} original-only inputs produced a JAR and booted.** "
+             "Automatic translation ran with `--original-only --allow-recipe-preview`. "
              "Staging already-ported releases is reported separately; it does not count as conversion.", "",
              "| Input | Original SHA-256 | Original JAR + clean NeoForge only | With official native JAR supplied |",
              "| --- | --- | --- | --- |"]

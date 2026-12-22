@@ -137,6 +137,8 @@ def _parser() -> argparse.ArgumentParser:
                              help="build selected exact legacy releases and add-ons from a trusted recipe manifest (repeatable)")
         command.add_argument("--allow-recipe-preview", action="store_true",
                              help="try automatic recipe translation for one original in a fresh --output-pack; not full parity")
+        command.add_argument("--original-only", action="store_true",
+                             help="ignore native replacements; only stage generated previews with --allow-recipe-preview and --output-pack")
         command.add_argument("--allow-preview-ports", action="store_true",
                              help="allow marked preview recipes with documented parity gaps (still requires GameTests)")
         command.add_argument("--build-timeout", type=int, default=1200, metavar="SECONDS",
@@ -258,10 +260,12 @@ def main(argv: list[str] | None = None) -> int:
 
             if args.allow_preview_ports and not args.source_ports:
                 raise InputError("--allow-preview-ports requires --source-ports.")
+            if args.original_only and (args.output is not None or args.provider or getattr(args, "include_native", ())):
+                raise InputError("--original-only cannot use --output, --provider, or --include-native. Use a fresh --output-pack to stage.")
             options = (BuildOptions(args.source_ports[0], args.allow_preview_ports, args.build_timeout, tuple(args.source_ports[1:]))
                        if args.source_ports else None)
             state = native_pack.inventory(args.input, args.target or args.input, options, id_map=args.id_map,
-                                          allow_recipe_preview=args.allow_recipe_preview)
+                                          allow_recipe_preview=args.allow_recipe_preview, original_only=args.original_only)
             pins = native_pack.parse_pins(args.provider)
             new_pack = args.output_pack is not None
             destination = args.output_pack or args.output
@@ -276,7 +280,8 @@ def main(argv: list[str] | None = None) -> int:
                 if args.json:
                     print(json.dumps(catalog, indent=2))
                 else:
-                    print(f"Native updates for Minecraft {MINECRAFT_VERSION} / NeoForge {catalog['neoforge']}")
+                    heading = "Original-only conversion" if args.original_only else "Native updates"
+                    print(f"{heading} for Minecraft {MINECRAFT_VERSION} / NeoForge {catalog['neoforge']}")
                     for item in catalog["rows"]:
                         print(f"{item['status']:>10}  {item['id']!r} — {item['reason']}")
                     for issue in catalog["target_issues"]:

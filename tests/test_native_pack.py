@@ -256,6 +256,34 @@ class NativePackTests(unittest.TestCase):
         self.assertTrue((self.out / "bin/neoforge-21.1.267-universal.jar").is_file())
         self.assertTrue((self.target / "mods/Quality.jar").is_file())
 
+    def test_ui_original_only_refresh_never_stages_a_native_fallback(self):
+        label = "mods/Original.jar"
+        artifact = legacy(self.src, label, "examplemod")
+        state = inventory(self.src, self.target, allow_recipe_preview=True, original_only=True)
+        bound = ThreadingHTTPServer(("127.0.0.1", 0), handler(state, self.out, output_pack=True))
+        Thread(target=bound.serve_forever, daemon=True).start()
+        self.addCleanup(bound.server_close)
+        self.addCleanup(bound.shutdown)
+        url = f"http://127.0.0.1:{bound.server_port}"
+        with urllib.request.urlopen(url + "/api/catalog", timeout=5) as response:
+            listing = json.load(response)
+        self.assertTrue(listing["original_only"])
+        self.assertEqual(listing["rows"][0]["status"], "blocked")
+        # Stage refreshes the inventory. Installing a matching native JAR now
+        # must not change the outcome of an original-only conversion attempt.
+        native(self.target, "mods/Replacement.jar", "examplemod")
+        headers = {"Content-Type": "application/json", "X-Mcmodup-Token": listing["token"]}
+        body = json.dumps({"selected": [label]}).encode()
+        before = artifact.read_bytes()
+        with self.assertRaises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(urllib.request.Request(url + "/api/stage", body, headers), timeout=5)
+        with exc.exception as error:
+            self.assertEqual(error.code, 409)
+            report = json.load(error)["plan"]
+        self.assertTrue(report["original_only"])
+        self.assertFalse(report["ready"] or report["files"] or self.out.exists())
+        self.assertEqual(artifact.read_bytes(), before)
+
     def test_ranges(self):
         self.assertTrue(matches("21.1.267", "[21.1,21.2)"))
         self.assertTrue(matches("2.1.4+1.21.1", "[2.0,3)"))

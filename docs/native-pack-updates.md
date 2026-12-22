@@ -57,10 +57,13 @@ The updater can recognize a bounded subset of original Forge **1.5.2, 1.6.4, and
 
 ```sh
 python3 -m mcmodup update-pack LegacyPack --target NeoForgePack \
-  --mod mods/Original.jar --allow-recipe-preview --output-pack .mcmodup/RecipePreview
+  --mod mods/Original.jar --original-only --allow-recipe-preview \
+  --output-pack .mcmodup/RecipePreview --json
 ```
 
-The same flag works with `pack-ui` and `--output-pack`. A recipe preview is not selected by “Select available,” cannot be combined with `--include-native`, cannot replace a target's installed mods folder, and cannot satisfy a native dependency or substitute for a full mod update. If a compatible local native build is available, the updater still prefers that build. For an original-only test, use a clean target without any replacement JARs in its scanned folders.
+Both flags also work with `pack-ui`. `--original-only` excludes native replacements from both packs, ignores the source's default ID map, and cannot be combined with `--source-ports`, `--id-map`, `--provider`, or `--include-native`. The target still supplies the 1.21.1 runtime. Without `--original-only`, compatible local native builds take precedence.
+
+For a supported original the staged report contains `original_only: true`, `mode: automatic-recipe-preview`, and a file with `action: convert` and the original's SHA-256. Copying a modern JAR is `action: update`, not conversion. Unsupported originals return exit 1 and a JSON plan with blockers; no output directory is created. A preview requires `--allow-recipe-preview` and a fresh `--output-pack`. It is not selected by “Select available,” cannot satisfy a dependency, and is not a full mod update.
 
 The translator reads bytecode without running it. It needs exact Minecraft release evidence and checks every method in a small, single-class FML archive. It supports literal shaped and shapeless recipes using a limited set of vanilla items, plus some numeric-ID furnace registrations. It maps known wool metadata to the corresponding modern colored items. Unknown calls, nontrivial initialization, custom assets, real dependency or network handlers, and unsupported item identities block translation. The result is a deterministic `lowcodefml` JAR, with no legacy classes. `META-INF/mcmodup/recipe-conversion.json` records the original SHA-256, recipe counts, and limitations. Generating it requires Python, not a Java compiler; launching the target requires Java 21.
 
@@ -128,14 +131,14 @@ No input or staged JARs were published. These checks do not establish compatibil
 
 ### Mixed original pack: Minechem, Voltz, Thaumcraft 4, GeoStrata, Mimicry and Random Things
 
-The [mixed-pack workflow](../.github/workflows/mixed-legacy-pack.yml) pins the actual original archives and runs **one** `update-pack` plan on all eight, with CB Multipart explicitly included. The default run supplies no prebuilt replacements. The historical references are inspected without executing them or publishing any mod binaries. A separate opt-in run can use Legacy Connector as an oracle, not as an updater output. The selected filenames are:
+The [mixed-pack workflow](../.github/workflows/mixed-legacy-pack.yml) checks the exact original JARs against a clean NeoForge target **before** adding any native controls. It runs `update-pack --original-only` on each of the eight originals in isolation, on both Minechem releases together, and on all eight together, with and without recipe preview opt-in. Select `automatic_only` on workflow dispatch to run just these checks, without reviewed ports or native controls. The historical references are inspected without executing them or publishing mod binaries. In a separate opt-in run, Legacy Connector can serve as an oracle, not as an updater output. The selected filenames are:
 
 | Minecraft | Archives |
 | --- | --- |
 | 1.6.4 | `Minechem-1.6.4-5.0.5.FINAL.jar`, `icbm-1.4.1.344.jar`, `atomicscience.jar`, `GeoStrata 1.6 v23b.zip`, `Mimicry 1.6.4_965_1.3.9_final.zip`, `Random_Things_v._1.9__MC_1.6.4_.jar` |
 | 1.7.10 | `Minechem-1.7.10-5.0.5.394.jar`, `Thaumcraft-1.7.10-4.2.3.5.jar` |
 
-Use `--mod mods/<version>/<filename>` once for each of the eight original archives and `--include-native cb_multipart --output-pack NEW_DIR --json`. The ICBM and Atomic Science JARs come from the exact Voltz 3.0.0c distribution. The former contains `ICBM`, `ICBM|Explosion` and `ICBM|Sentry`. The GeoStrata and DragonAPI V23b originals are paired in FTB's Monster 1.1.2 manifest.
+To repeat the original-only check, pass `--mod mods/<version>/<filename>` once per selection with `--original-only --allow-recipe-preview --output-pack NEW_DIR --json`. The separate mixed-pack regression instead includes the native CB Multipart via `--include-native cb_multipart`. The ICBM and Atomic Science JARs come from the exact Voltz 3.0.0c distribution. The former contains `ICBM`, `ICBM|Explosion` and `ICBM|Sentry`. The GeoStrata and DragonAPI V23b originals are paired in FTB's Monster 1.1.2 manifest.
 
 **The eight-original pack remains blocked: 0 of 8 originals have verified full ports, and no partial pack was staged for that selection.** The two Minechem originals share the mod ID `minechem`, 223 class names under `minechem/`, and 118 paths under `assets/minechem/`. The [paired updater recipes](source-port-builds.md#both-exact-minechem-releases-linked-previews) select them by SHA-256 and build isolated namespaces.
 
