@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from urllib.request import urlopen
 
 from build import REPO, version
@@ -23,8 +24,8 @@ from test_native_pack import legacy, native, setup_platform
 def isolated_env() -> dict[str, str]:
     # The CLI and GUI must not depend on a Python installation on PATH or on
     # modules left in the checkout, even when invoked by a Python smoke driver.
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PYTHON")}
-    windows = Path(env["SystemRoot"])
+    env = {key.upper(): value for key, value in os.environ.items() if not key.upper().startswith("PYTHON")}
+    windows = Path(env["SYSTEMROOT"])
     env["PATH"] = os.pathsep.join((str(windows / "System32"), str(windows)))
     return env
 
@@ -142,4 +143,10 @@ def check(installer: Path) -> None:
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("installer", type=Path)
-    check(parser.parse_args().installer.resolve())
+    try:
+        check(parser.parse_args().installer.resolve())
+    except Exception:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            detail = traceback.format_exc()[-3500:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error title=Windows installer smoke test::{detail}", flush=True)
+        raise
