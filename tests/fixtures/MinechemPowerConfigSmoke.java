@@ -19,8 +19,13 @@ import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.Fluids;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.energy.IEnergyStorage;
+import net.neoforged.neoforge.fluids.FluidStack;
+import net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction;
+import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -28,10 +33,14 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 @PrefixGameTestTemplate(false)
 public final class MinechemPowerConfigSmoke {
     private static final boolean PAID = Boolean.getBoolean("mcmodup.testbed.paid");
+    private static final boolean MACHINES_OFF = Boolean.getBoolean("mcmodup.testbed.machinesOff");
     private static final String PROFILE = PAID ? "paid" : "free";
     private static final String NEWER = "minechem_chemistry_394";
     private static final Map<String, String> ROWS = Map.ofEntries(
 @ROWS@
+    );
+    private static final Map<String, String> MACHINE_ROWS = Map.ofEntries(
+@MACHINE_ROWS@
     );
     private static final Grid FISSION = new Grid(@FISSION_SIZE@, @FISSION_CORE@, "@FISSION_GRID@");
     private static final Grid FUSION = new Grid(@FUSION_SIZE@, @FUSION_CORE@, "@FUSION_GRID@");
@@ -82,7 +91,9 @@ public final class MinechemPowerConfigSmoke {
             test.assertTrue(body.menu.getCarried().isEmpty() && output.extractItem(0, 64, true).isEmpty() && power.getEnergyStored() == cost - 1,
                 "Paid .394 synthesis ran below the configured multiplier's threshold");
             charge(test, power, 1);
-            test.assertTrue(output.extractItem(0, 64, true).getCount() == 16 && power.getEnergyStored() == cost, "FE simulation spent charge");
+            int simulated = output.extractItem(0, 64, true).getCount();
+            test.assertTrue(simulated == (MACHINES_OFF ? 0 : 16) && power.getEnergyStored() == cost,
+                "Paid sided extraction ignored the automation gate or changed FE on simulation");
             body.menu.clicked(9, 0, ClickType.PICKUP, body.player);
             test.assertTrue(body.menu.getCarried().is(Items.STONE) && body.menu.getCarried().getCount() == 16 && power.getEnergyStored() == 0,
                 "A paid .394 batch did not spend the exact configured amount");
@@ -123,6 +134,7 @@ public final class MinechemPowerConfigSmoke {
                     var result = machine.menu.getSlot(1).getItem();
                     boolean batch = result.is(item("element_be", 1).getItem()) && result.getCount() == 2;
                     verify(test, PROFILE + "_fission_run", cost + "/" + below + "/" + batch + "/" + power.getEnergyStored());
+                    reactorItems(test, "fission", core, FISSION.position(test, 0, 0, 0), item("element_f", 1), result);
                     test.succeed();
                 });
             });
@@ -148,6 +160,7 @@ public final class MinechemPowerConfigSmoke {
                         var result = machine.menu.getSlot(2).getItem();
                         boolean batch = result.is(item("element_he", 1).getItem()) && result.getCount() == 1;
                         verify(test, PROFILE + "_fusion_run", cost + "/" + zero + "/" + equal + "/" + batch + "/" + power.getEnergyStored());
+                        reactorItems(test, "fusion", core, FUSION.position(test, 0, 0, 4), item("element_h", 1), result);
                         test.succeed();
                     });
                 });
@@ -171,6 +184,12 @@ public final class MinechemPowerConfigSmoke {
         level.getBlockEntity(orphan).loadWithComponents(saved, level.registryAccess());
         var reloaded = level.getCapability(Capabilities.EnergyStorage.BLOCK, orphan, Direction.SOUTH);
         verify(test, PROFILE + "_wall_unlinked", detachedIntake + "/" + reloaded.getEnergyStored() + "/" + reloaded.receiveEnergy(packet, true));
+        for (var direction : Direction.values()) {
+            var handler = face(test, orphan, direction);
+            test.assertTrue(handler.getSlots() == 0 && handler.getStackInSlot(0).isEmpty()
+                && handler.insertItem(0, item("element_f", 1), false).getCount() == 1,
+                "Detached reactor wall exposed an inventory after reload");
+        }
 
         var fission = FISSION.build(test, "fission_core");
         var shell = FISSION.position(test, 0, 0, 0);
@@ -192,6 +211,137 @@ public final class MinechemPowerConfigSmoke {
         });
     }
 
+    @GameTest(template = "empty", timeoutTicks = 80)
+    public static void configuredFluidRecipes(GameTestHelper test) {
+        var level = test.getLevel();
+        Fluid iron = BuiltInRegistries.FLUID.get(id("fluid_element_fe"));
+        test.assertTrue(iron != Fluids.EMPTY, "The configured switch removed the iron fluid registration");
+        var fluids = new Fluid[]{iron, Fluids.WATER, Fluids.LAVA};
+        var names = new String[]{"fe", "water", "lava"};
+        int cost = value("costDecomposition");
+        for (int i = 0; i < fluids.length; ++i) {
+            var pos = test.absolutePos(new BlockPos(i + 1, 1, 1));
+            place(test, pos, "decomposer");
+            var tank = level.getCapability(Capabilities.FluidHandler.BLOCK, pos, Direction.UP);
+            var power = power(test, pos, "decomposer");
+            var fluid = fluids[i];
+            var row = MACHINE_ROWS.get("disabled_fluid_" + names[i]).split("/");
+            var offered = new FluidStack(fluid, Integer.parseInt(row[1]));
+            test.assertTrue(tank.fill(offered, FluidAction.SIMULATE) == offered.getAmount() && tank.getFluidInTank(0).isEmpty(),
+                "Expected nondestructive fill preview for " + offered);
+            test.assertTrue(tank.fill(offered, FluidAction.EXECUTE) == Integer.parseInt(row[2]), "Unexpected fill for " + offered);
+            charge(test, power, cost);
+            test.runAfterDelay(6, () -> {
+                boolean retained = MACHINES_OFF && !Boolean.parseBoolean(row[0]);
+                int left = retained ? Integer.parseInt(row[3]) : 0;
+                int charge = MACHINES_OFF ? Integer.parseInt(row[4]) : PAID ? 0 : cost;
+                test.assertTrue(tank.getFluidInTank(0).getAmount() == left && power.getEnergyStored() == charge,
+                    "Wrong tank/payment boundary for " + offered);
+                if (retained) {
+                    test.assertTrue(face(test, pos, Direction.DOWN).getStackInSlot(0).isEmpty(), "Disabled fluid emitted a product");
+                    var saved = level.getBlockEntity(pos).saveWithFullMetadata(level.registryAccess());
+                    level.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+                    place(test, pos, "decomposer");
+                    level.getBlockEntity(pos).loadWithComponents(saved, level.registryAccess());
+                    var restored = level.getCapability(Capabilities.FluidHandler.BLOCK, pos, Direction.DOWN);
+                    var drained = restored.drain(left, FluidAction.EXECUTE);
+                    test.assertTrue(drained.is(fluid) && drained.getAmount() == left && restored.getFluidInTank(0).isEmpty(),
+                        "The disabled chemical fluid must survive reload and be drainable");
+                }
+            });
+        }
+        // A filled chemical bucket is an item recipe; disabling fluid recipes does not blacklist it.
+        var bucketPos = test.absolutePos(new BlockPos(2, 1, 3));
+        place(test, bucketPos, "decomposer");
+        var bucket = item("bucket_element_fe", 1);
+        var input = face(test, bucketPos, Direction.UP);
+        test.assertTrue(!bucket.isEmpty() && input.insertItem(0, bucket, false).isEmpty(), "The iron bucket item recipe is missing");
+        charge(test, power(test, bucketPos, "decomposer"), cost);
+        test.runAfterDelay(9, () -> {
+            var output = face(test, bucketPos, Direction.DOWN);
+            test.assertTrue(input.getStackInSlot(0).isEmpty() && !output.getStackInSlot(0).isEmpty(),
+                "The fluid gate interfered with the iron bucket item recipe");
+            test.succeed();
+        });
+    }
+
+    @GameTest(template = "empty")
+    public static void configuredSynthesisItemFaces(GameTestHelper test) {
+        var pos = test.absolutePos(new BlockPos(2, 1, 2));
+        var machine = stone(test, pos, 1);
+        var power = power(test, pos, "synthesizer");
+        if (PAID) charge(test, power, Integer.parseInt(ROWS.get("paid_synthesizer_run").split("/")[0]));
+        var journal = item("chemist_journal", 1);
+        var tube = item("element_si", 1);
+        for (var direction : Direction.values()) {
+            var items = face(test, pos, direction);
+            var row = machineRow("synthesizer_journal", direction);
+            int journalSlot = direction == Direction.UP ? 18 : 1;
+            boolean allow = !row[1].equals("[]");
+            test.assertTrue(items.getSlots() == journalSlot + 1 && items.isItemValid(journalSlot, journal) == allow
+                && items.insertItem(journalSlot, journal, true).isEmpty() == allow && items.getStackInSlot(journalSlot).isEmpty(),
+                "Wrong ready journal insertion on " + direction);
+            // The original could advise that a chemical was allowed into slot 28; it is not a storage slot here.
+            test.assertTrue(!items.isItemValid(journalSlot, tube) && !items.insertItem(journalSlot, tube, true).isEmpty(),
+                "A chemical entered the journal slot on " + direction);
+            var tubes = machineRow("synthesizer_tube", direction);
+            boolean takes = tubes[2].equals("[0]");
+            test.assertTrue(items.extractItem(0, 16, true).is(Items.STONE) == takes, "Wrong result access on " + direction);
+        }
+        machine.menu.getSlot(28).set(journal);
+        for (var direction : Direction.values()) {
+            var items = face(test, pos, direction);
+            // A blank journal cleared the template, so now every face shows storage plus the journal.
+            test.assertTrue(items.getSlots() == 19 && items.getStackInSlot(18).is(journal.getItem()), "Manual journal insert was gated");
+            boolean allow = machineRow("synthesizer_journal", direction)[2].contains("28");
+            test.assertTrue(items.extractItem(18, 1, true).is(journal.getItem()) == allow, "Wrong journal extraction on " + direction);
+        }
+        var top = face(test, pos, Direction.UP);
+        test.assertTrue(top.extractItem(18, 1, false).is(journal.getItem()) != MACHINES_OFF, "Wrong committed journal extraction");
+        test.succeed();
+    }
+
+    private static void reactorItems(GameTestHelper test, String kind, BlockPos core, BlockPos wall, ItemStack offered, ItemStack result) {
+        var level = test.getLevel();
+        for (var direction : Direction.values()) {
+            test.assertTrue(level.getCapability(Capabilities.ItemHandler.BLOCK, core, direction) == null,
+                "The .394 reactor core must not be an automation port");
+            var items = face(test, wall, direction);
+            var row = machineRow(kind + "_wall", direction);
+            boolean insert = !row[1].equals("[]"), extract = !row[2].equals("[]");
+            test.assertTrue(items.getSlots() == 1 && items.isItemValid(0, offered) == insert
+                && items.insertItem(0, offered, true).isEmpty() == insert,
+                "Wrong " + kind + " wall insertion on " + direction);
+            test.assertTrue(items.insertItem(0, new ItemStack(Items.DIAMOND), true).is(Items.DIAMOND), "Wall accepted a nonchemical item");
+            test.assertTrue(items.extractItem(0, result.getCount(), true).is(result.getItem()) == extract,
+                "Wrong " + kind + " wall extraction on " + direction);
+        }
+        var bottom = face(test, wall, Direction.DOWN);
+        test.assertTrue(ItemStack.matches(bottom.getStackInSlot(0), result), "Wall simulation changed the core output");
+        var left = face(test, wall, Direction.NORTH);
+        test.assertTrue(left.insertItem(0, offered, false).isEmpty() != MACHINES_OFF, "Wrong committed wall insertion");
+        if (kind.equals("fusion")) {
+            var right = face(test, wall, Direction.EAST);
+            test.assertTrue(right.getStackInSlot(0).isEmpty() && right.insertItem(0, offered, false).isEmpty() != MACHINES_OFF,
+                "Fusion wall left and right inputs are not separate");
+        }
+        var taken = bottom.extractItem(0, result.getCount(), false);
+        test.assertTrue(MACHINES_OFF ? taken.isEmpty() : ItemStack.matches(taken, result) && bottom.extractItem(0, 64, false).isEmpty(),
+            "Wrong committed wall extraction");
+        level.setBlockAndUpdate(core, Blocks.AIR.defaultBlockState());
+        test.assertTrue(bottom.getSlots() == 0 && bottom.getStackInSlot(0).isEmpty(), "Cached wall face still sees a removed core");
+    }
+
+    private static String[] machineRow(String kind, Direction direction) {
+        return MACHINE_ROWS.get((MACHINES_OFF ? "off_" : "on_") + kind + "_" + direction.get3DDataValue()).split("/", -1);
+    }
+
+    private static IItemHandler face(GameTestHelper test, BlockPos pos, Direction direction) {
+        var items = test.getLevel().getCapability(Capabilities.ItemHandler.BLOCK, pos, direction);
+        test.assertTrue(items != null, "Missing item face on " + pos + " " + direction);
+        return items;
+    }
+
     @SuppressWarnings("unchecked")
     private static void tickWall(GameTestHelper test, BlockPos pos) {
         var level = test.getLevel();
@@ -209,9 +359,11 @@ public final class MinechemPowerConfigSmoke {
         for (int i = 0; i < 400 && !machine.menu.getSlot(9).getItem().is(Items.STONE); ++i)
             machine.menu.clickMenuButton(machine.player, 0);
         test.assertTrue(machine.menu.getSlot(9).getItem().is(Items.STONE), "Missing measured stone template");
-        test.assertTrue(input.insertItem(0, item("element_si", batches), false).isEmpty()
-                && input.insertItem(1, item("element_o", 5 * batches), false).isEmpty()
-                && input.insertItem(2, item("element_al", 2 * batches), false).isEmpty(), "Missing local ingredients");
+        var reagents = new ItemStack[]{item("element_si", batches), item("element_o", 5 * batches), item("element_al", 2 * batches)};
+        for (int slot = 0; slot < reagents.length; ++slot) {
+            if (MACHINES_OFF) machine.menu.getSlot(10 + slot).set(reagents[slot]);
+            else test.assertTrue(input.insertItem(slot, reagents[slot], false).isEmpty(), "Missing local ingredients");
+        }
         return machine;
     }
 

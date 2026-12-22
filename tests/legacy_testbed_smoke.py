@@ -46,13 +46,18 @@ def staged(root: Path, jar: Path) -> tuple[int, int]:
     package = "mcmodup.testbedcheck"
     source = f"src/main/java/{package.replace('.', '/')}"
     resources = "src/main/resources"
-    variants = {"Settings": "run-settings", "SettingsPaid": "run-settings-paid"}
+    variants = (
+        ("Settings", "run-settings", False, False),
+        ("SettingsPaid", "run-settings-paid", True, False),
+        ("SettingsMachinesOff", "run-settings-machines-off", True, True),
+    )
     settings_runs = "\n".join(f"""neoForge.runs.create('gameTestServer{suffix}') {{
     type = 'gameTestServer'
     gameDirectory = project.file('{directory}')
     systemProperty 'neoforge.enabledGameTestNamespaces', '{SETTINGS}'
-    systemProperty 'mcmodup.testbed.paid', '{str(suffix.endswith("Paid")).lower()}'
-}}""" for suffix, directory in variants.items())
+    systemProperty 'mcmodup.testbed.paid', '{str(paid).lower()}'
+    systemProperty 'mcmodup.testbed.machinesOff', '{str(disabled).lower()}'
+}}""" for suffix, directory, paid, disabled in variants)
     jar_data = jar.read_bytes()
     files = {
         "settings.gradle": "rootProject.name = 'legacy-testbed-check'\n",
@@ -105,25 +110,31 @@ neoForge.runs.create('gameTestServer') {{
             "fissionMultiplier": "costFissionMultiplier", "fusionMultiplier": "costFusionMultiplier",
             **{key: key for key in ("energyPacketSize", "maxDecomposerStorage", "maxSynthesizerStorage", "maxFissionStorage", "maxFusionStorage")}}
     values = "".join(f"{name} = {int(power[key])}\n" for key, name in keys.items())
-    for suffix, directory in variants.items():
-        enabled = "true" if suffix.endswith("Paid") else power["boot_enabled"]
+    settings = minechem_materials.observations("release394-machine-settings.txt")
+    for _, directory, paid, disabled in variants:
+        enabled = "true" if paid else power["boot_enabled"]
         files[f"{directory}/mods/{JAR_NAME}"] = jar_data
         files[f"{directory}/config/minechem_chemistry-crafting.toml"] = "uraniumOreCraftable = false\n"
         files[f"{directory}/config/minechem_chemistry_394-power.toml"] = f"enable = {enabled}\n" + values
+        if disabled:
+            files[f"{directory}/config/minechem_chemistry_394-machines.toml"] = (
+                f"allowAutomation = {settings['boot_automation']}\n"
+                f"decomposeFluidChemicals = {settings['boot_fluid_recipes']}\n")
     expected_settings = 0
     for name in ("MinechemConfigSmoke", "MinechemPowerConfigSmoke"):
         text = (Path(__file__).with_name("fixtures") / f"{name}.java").read_text(encoding="utf-8")
         for key, value in minechem_reactors._blueprint_replacements().items():
             text = text.replace(f"@{key}@", value)
-        text = text.replace("@ROWS@", ",\n".join(f"        Map.entry({json.dumps(key)}, {json.dumps(value)})" for key, value in power.items()))
+        for token, rows in (("@ROWS@", power), ("@MACHINE_ROWS@", settings)):
+            text = text.replace(token, ",\n".join(f"        Map.entry({json.dumps(key)}, {json.dumps(value)})" for key, value in rows.items()))
         expected_settings += text.count("@GameTest(")
         files[f"{source}/{name}.java"] = text
     write_workspace(root, files)
     expected = sum(content.count("@GameTest(") for name, content in files.items() if name.endswith(".java")) - expected_settings
     _run_case(root, "runGameTestServer", expected)
-    for suffix in variants:
+    for suffix, _, _, _ in variants:
         _run_case(root, f"runGameTestServer{suffix}", expected_settings)
-    for profile in ("run", *variants.values()):
+    for profile in ("run", *(directory for _, directory, _, _ in variants)):
         assert digest(root / profile / "mods" / JAR_NAME) == digest(jar), "Staged test mutated the JAR"
     return expected, expected_settings * len(variants)
 

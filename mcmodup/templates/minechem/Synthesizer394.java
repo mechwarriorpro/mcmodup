@@ -152,13 +152,14 @@ final class Synthesizer394 extends BaseEntityBlock {
                     : index >= 0 ? storage.getStackInSlot(index) : ItemStack.EMPTY;
             }
             @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                if (!MachineSettings394.automation()) return stack;
                 int index = map(slot);
                 if (index == JOURNAL) return journal.insertItem(0, stack, simulate);
                 return index >= 0 && index < STORAGE_SLOTS && side != Direction.DOWN ? storage.insertItem(index, stack, simulate) : stack;
             }
             @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                if (amount <= 0 || !MachineSettings394.automation()) return ItemStack.EMPTY;
                 int index = map(slot);
-                if (amount <= 0) return ItemStack.EMPTY;
                 if (index == JOURNAL && side != Direction.DOWN) return journal.extractItem(0, amount, simulate);
                 return index == RESULT && side == Direction.DOWN ? extract(amount, simulate) : ItemStack.EMPTY;
             }
@@ -167,6 +168,7 @@ final class Synthesizer394 extends BaseEntityBlock {
                 return index == JOURNAL ? 1 : index >= 0 ? 64 : 0;
             }
             @Override public boolean isItemValid(int slot, ItemStack stack) {
+                if (!MachineSettings394.automation()) return false;
                 int index = map(slot);
                 if (index == JOURNAL) return journal.getStackInSlot(0).isEmpty() && journal.isItemValid(0, stack);
                 return index >= 0 && index < STORAGE_SLOTS && side != Direction.DOWN && storage.isItemValid(index, stack);

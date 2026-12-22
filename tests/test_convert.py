@@ -219,6 +219,13 @@ class ConvertTests(unittest.TestCase):
         self.assertEqual({Path(name).stem for name in files if name.startswith(package + "/") and name.endswith(".java")},
                          {"CatalogPort", *machine_classes(DecomposerMode.RELEASE_394)})
         self.assertIn("PREPAID_DECOMPOSER = true;", files[f"{package}/ChemistryMachines.java"])
+        self.assertIn("MachineSettings394.chemicalFluids()", files[f"{package}/ChemistryMachines.java"])
+        self.assertIn("MachineSettings394.automation()", files[f"{package}/Synthesizer394.java"])
+        self.assertIn("MachineSettings394.register(mod)", files[f"{package}/CatalogPort.java"])
+        settings = files[f"{package}/MachineSettings394.java"]
+        self.assertIn('define("allowAutomation", true)', settings)
+        self.assertIn('define("decomposeFluidChemicals", true)', settings)
+        self.assertIn("ModConfig.Type.SERVER", settings)
         self.assertIn("ChemistryResearch.register", files[f"{package}/CatalogPort.java"])
         self.assertIn(f"{package}/ResearchScreens.java", files)
         resources = "src/main/resources/data/minechem_chemistry_394"

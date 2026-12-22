@@ -44,6 +44,7 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
 import net.neoforged.neoforge.energy.EnergyStorage;
+import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemStackHandler;
 import net.neoforged.neoforge.items.wrapper.RangedWrapper;
 import net.neoforged.neoforge.registries.DeferredBlock;
@@ -107,6 +108,9 @@ final class ReactorMachines {
         if (RF) {
             event.registerBlockEntity(Capabilities.EnergyStorage.BLOCK, CORE_TILE.get(), (core, face) -> core.power);
             event.registerBlockEntity(Capabilities.EnergyStorage.BLOCK, WALL_TILE.get(), (wall, face) -> wall.power);
+            // In .394 the sided item routes are on the proxy, not the manager.
+            event.registerBlockEntity(Capabilities.ItemHandler.BLOCK, WALL_TILE.get(), (wall, face) ->
+                new WallItems(wall, face == null ? Direction.UP : face));
         } else {
             // FINAL exposes the fission inventory on the core, not through the walls.
             event.registerBlockEntity(Capabilities.ItemHandler.BLOCK, CORE_TILE.get(), (core, face) -> {
@@ -348,7 +352,8 @@ final class ReactorMachines {
             if (!java.util.Objects.equals(manager, target)) { manager = target; setChanged(); }
         }
         Core core() {
-            return manager != null && available(level, manager) && level.getBlockEntity(manager) instanceof Core found && found.ready() && found.includes(this) ? found : null;
+            return !isRemoved() && level != null && manager != null && available(level, manager)
+                && level.getBlockEntity(manager) instanceof Core found && found.ready() && found.includes(this) ? found : null;
         }
         void tick() {
             if (power.getEnergyStored() == 0) return;
@@ -368,6 +373,39 @@ final class ReactorMachines {
             super.loadAdditional(tag, provider);
             manager = tag.contains("Manager") ? BlockPos.of(tag.getLong("Manager")) : null;
             power.restore(tag.getInt("Energy"));
+        }
+    }
+
+    /** Resolve the loaded, still-linked manager on every access; pipes may cache this face. */
+    private record WallItems(Wall wall, Direction face) implements IItemHandler {
+        private int mapped(Core core) {
+            if (core.mode == Mode.FISSION) return face == Direction.DOWN ? core.mode.output() : 0;
+            return switch (face) {
+                case UP, DOWN -> core.mode.output();
+                case NORTH, SOUTH -> core.mode.left();
+                case WEST, EAST -> core.mode.right();
+            };
+        }
+        @Override public int getSlots() { return wall.core() == null ? 0 : 1; }
+        @Override public ItemStack getStackInSlot(int slot) {
+            var core = slot == 0 ? wall.core() : null;
+            return core == null ? ItemStack.EMPTY : core.inventory.getStackInSlot(mapped(core));
+        }
+        @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+            var core = slot == 0 && @WALL_AUTOMATION@ ? wall.core() : null;
+            return core == null ? stack : core.inventory.insertItem(mapped(core), stack, simulate);
+        }
+        @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            var core = slot == 0 && face == Direction.DOWN && amount > 0 && @WALL_AUTOMATION@ ? wall.core() : null;
+            return core == null ? ItemStack.EMPTY : core.inventory.extractItem(core.mode.output(), amount, simulate);
+        }
+        @Override public int getSlotLimit(int slot) {
+            var core = slot == 0 ? wall.core() : null;
+            return core == null ? 0 : core.inventory.getSlotLimit(mapped(core));
+        }
+        @Override public boolean isItemValid(int slot, ItemStack stack) {
+            var core = slot == 0 && @WALL_AUTOMATION@ ? wall.core() : null;
+            return core != null && core.inventory.isItemValid(mapped(core), stack);
         }
     }
 

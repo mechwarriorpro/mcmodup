@@ -30,7 +30,7 @@ class DecomposerMode(StrEnum):
 def machine_classes(mode: DecomposerMode) -> tuple[str, ...]:
     research = () if mode == DecomposerMode.BATCH else ("JournalClone", "MaterialRules", *minechem_effects.JAVA, *minechem_polytool.JAVA)
     synthesis = {DecomposerMode.FINAL: SYNTHESIS_FINAL_CLASSES,
-                 DecomposerMode.RELEASE_394: (*SYNTHESIS_394_CLASSES, "PowerConfig394")}.get(mode, ())
+                 DecomposerMode.RELEASE_394: (*SYNTHESIS_394_CLASSES, "PowerConfig394", "MachineSettings394")}.get(mode, ())
     matter = tuple(name for name in minechem_matter.GENERATED_CLASSES if (name not in minechem_matter.FINAL_ONLY or mode == DecomposerMode.FINAL)
                    and (name not in minechem_matter.RELEASE_394_ONLY or mode == DecomposerMode.RELEASE_394)) if research else ()
     return JAVA_CLASSES + research + synthesis + matter
@@ -339,6 +339,8 @@ def machine_project(namespace: str, package: str, entries: list[CatalogEntry], r
              .replace("@RESEARCH_KEY@", "MaterialRules.validInput(stack) ? id : \"\"" if clone_journal else "id")
              .replace("@FINAL_CAN_UNJAM@", jam_test).replace("@COMPACT_PREPAID@", compact)
              .replace("@EXPOSED_TANK@", "new FinalFluidCollector(waterTank)" if final else "waterTank")
+             .replace("@FILTER_CHEMICAL_FLUIDS@", '                if (!MachineSettings394.chemicalFluids() && !fluid.equals("minecraft:water")'
+                      ' && !fluid.equals("minecraft:lava")) return null;' if prepaid else "")
              .replace("@RESET_TANK@", "                        ((FinalFluidCollector) fluidHandler).reset();" if final else "")
              .replace("@USE_FLUID_CONTAINER@", use_container).replace("@MIX_RADIOACTIVE@", mix_radioactive)
              .replace("@TANK_DISPLAY@", "waterTank == null || waterTank.getFluid().isEmpty() ? 0 : "

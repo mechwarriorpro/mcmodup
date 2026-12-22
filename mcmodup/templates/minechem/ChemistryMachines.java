@@ -201,6 +201,7 @@ public final class ChemistryMachines {
             if (finalWaterInput) return ChemistryRecipes.DECOMPOSE_FLUID.get("minecraft:water");
             if (PREPAID_DECOMPOSER && waterTank != null && waterTank.getFluidAmount() > 0) {
                 String fluid = BuiltInRegistries.FLUID.getKey(waterTank.getFluid().getFluid()).toString();
+@FILTER_CHEMICAL_FLUIDS@
                 var recipe = ChemistryRecipes.DECOMPOSE_FLUID.get(fluid);
                 if (recipe != null && waterTank.getFluidAmount() >= recipe.fluidAmount()) return recipe;
             }
