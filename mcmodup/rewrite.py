@@ -38,6 +38,10 @@ MAX_GENERATION_TURNS = 24
 SECTIONS = {"java", "resources", "asset_targets", "features"}
 
 
+class ToolchainUnavailable(InputError):
+    """A fixed build dependency failed to resolve; changing the mod cannot fix it."""
+
+
 @dataclass(frozen=True)
 class Options:
     output: Path
@@ -238,7 +242,11 @@ def _compile(work: Path, java: str, timeout: int) -> None:
     wrapper = work / "gradle/wrapper/gradle-wrapper.jar"
     if run([java, "-cp", str(wrapper), "org.gradle.wrapper.GradleWrapperMain", "--no-daemon", "--no-build-cache",
             "--console=plain", "--max-workers=2", "jar"], work, log, timeout):
-        raise InputError("Native compilation failed:\n" + tail(log).replace(str(work), "<project>"))
+        diagnostic = tail(log).replace(str(work), "<project>")
+        if any(marker in diagnostic for marker in ("Could not resolve all artifacts for configuration", "Could not resolve all files for configuration",
+                                                     "Could not install Gradle distribution")):
+            raise ToolchainUnavailable("Fixed Gradle/NeoForge dependencies could not be resolved; retry the build after fixing the toolchain:\n" + diagnostic)
+        raise InputError("Native compilation failed:\n" + diagnostic)
 
 
 def _verify_artifact(artifact: Path, files: dict, package: str, mod_id: str) -> None:
@@ -296,14 +304,15 @@ def _gaps(inventory: dict, coverage: dict, baseline: dict | None, comparison: di
 
 
 def _dependencies(static: dict) -> tuple[dict, list[str]]:
-    declared = [row for row in static["declared_dependencies"] if row["status"] != "loader"]
+    declared = [row | {"scope": "internal" if (row["provider"] or {}).get("archive") == static["archive"] else "external"}
+                for row in static["declared_dependencies"] if row["status"] != "loader"]
     binary = static["binary_dependencies"]
     ambiguous = static["ambiguous_dependency_classes"]
     unknown = static["unknown_external_classes"]
     dependencies = {"declared": declared, "binary": binary, "ambiguous_classes": ambiguous,
                     "unknown_external_classes": unknown, "native_provider_resolution": "not-supported"}
     gaps = [f"Legacy dependency {row['id']!r} ({row['status']} in the input) has no verified native provider or integration test"
-            for row in declared if row["required"]]
+            for row in declared if row["required"] and row["scope"] == "external"]
     gaps += [f"Referenced legacy provider {row['archive']!r} is outside the standalone native build" for row in binary]
     if ambiguous:
         gaps.append(f"{len(ambiguous)} original class references have ambiguous pack providers")
@@ -371,7 +380,7 @@ def _rewrite(pack: ModPack, mod: PackMod, options: Options, model: Model, java: 
     # Still produce a reviewable project, but never stage it by default.
     summaries, inventory = _analyze(model, context, chunks, options.context_chars)
     request = context | {"inventory": inventory, "analysis_notes": summaries, "original_assets": assets.index(),
-                         "legacy_dependencies": [{"id": row["id"], "required": row["required"], "status": row["status"]}
+                         "legacy_dependencies": [{key: row[key] for key in ("mod", "id", "required", "status", "scope")}
                                                  for row in dependencies["declared"]],
                          "static_port_notes": [{key: row[key] for key in ("id", "priority", "action")} for row in plan["work"]],
                          "baseline_cases": baseline["observations"] if baseline else {}}
@@ -429,6 +438,9 @@ def _rewrite(pack: ModPack, mod: PackMod, options: Options, model: Model, java: 
                 if gaps:
                     raise InputError("Unresolved features/evidence: " + "; ".join(gaps[:30]))
             chosen = artifact
+            break
+        except ToolchainUnavailable as exc:
+            attempt.update(blocked_on="toolchain", diagnostic=str(exc)[:14_000])
             break
         except (InputError, OSError, UnicodeError, RecursionError) as exc:
             feedback = str(exc)[:14_000]

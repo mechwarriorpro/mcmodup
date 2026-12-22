@@ -151,12 +151,16 @@ print(json.dumps({{'schema_version': 1, 'minecraft': '1.21.1', 'neoforge': '21.1
         self.versions[name] = "1.7.10"
         fixture = jar(self.pack / name, **{
             "example/Legacy.class": fixture_class("example/Legacy", annotation={"modid": "Example", "acceptedMinecraftVersions": "[1.7.10]"}),
-            "example/Child.class": fixture_class("example/Child", annotation={"modid": "Example|part", "acceptedMinecraftVersions": "[1.7.10]"}),
+            "example/Child.class": fixture_class("example/Child", annotation={"modid": "Example|part", "acceptedMinecraftVersions": "[1.7.10]",
+                                                                            "dependencies": "required-after:Example"}),
         })
         self.hashes[name] = digest(fixture)
-        report = self.convert(selections=[name], opts=replace(self.options, allow_preview=True, oracle=None))
+        report = self.convert(selections=[name], combined=self.fake_combined())
         row, = report["originals"]
         self.assertEqual((row["native_id"], row["status"]), ("example", "staged"))
+        details = json.loads((self.output / row["report"]).read_bytes())
+        self.assertEqual(details["dependencies"]["declared"][0]["scope"], "internal")
+        self.assertEqual(details["unresolved"], [])
         with ZipFile(self.output / row["staged_path"]) as output:
             self.assertEqual(json.loads(output.read(PROVENANCE))["legacy_ids"], ["Example", "Example|part"])
 

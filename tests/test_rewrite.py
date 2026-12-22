@@ -149,6 +149,24 @@ class RewriteTests(unittest.TestCase):
             self.assertNotIn("example/Old.class", built.namelist())
         self.assertNotIn(str(self.root), json.dumps(model.requests))
 
+    def test_toolchain_outage_is_reported_without_spending_model_repairs(self):
+        model = ScriptedModel(with_trace=False)
+
+        def unavailable(_command, _work, log, _timeout):
+            log.write_text("Could not resolve all artifacts for configuration 'classpath'.\nReceived status code 429", encoding="utf-8")
+            return 1
+
+        with (patch("mcmodup.rewrite.require_jdk", return_value="java"),
+              patch("mcmodup.rewrite.decompile_original", self.fake_decomp),
+              patch("mcmodup.rewrite.run", unavailable)):
+            report = rewrite(self.original, replace(self.options, oracle=None), model)
+        self.assertFalse(report["ready"])
+        self.assertEqual(len(model.requests), 2, "Only inventory and initial generation should reach inference")
+        attempt, = report["attempts"]
+        self.assertEqual(attempt["blocked_on"], "toolchain")
+        self.assertIn("429", attempt["diagnostic"])
+        self.assertTrue((self.out / "project/src/main/java" / JAVA).is_file())
+
     def test_measured_mismatch_blocks_even_opted_in_preview(self):
         report, calls = self.workflow(replace(self.options, attempts=2), ScriptedModel(), mismatch=True)
         self.assertEqual([stage for _, stage in calls], ["original", "target", "target"])
