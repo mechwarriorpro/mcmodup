@@ -10,7 +10,7 @@ on:
       - 'mcmodup/__main__.py'
       - 'mcmodup/native_pack.py'
       - 'tests/ai_rewrite_smoke.py'
-      - 'tests/test_rewrite.py'
+      - 'tests/test_rewrite*.py'
       - 'tests/fixtures/*Rewrite*.java'
 
 permissions:
@@ -36,7 +36,7 @@ jobs:
             8
             21
       - name: Check rewrite policy and protocol
-        run: python -m unittest discover -s tests -p test_rewrite.py -v
+        run: python -m unittest discover -s tests -p 'test_rewrite*.py' -v
       - name: Install the exact test toolchain
         shell: bash
         run: |

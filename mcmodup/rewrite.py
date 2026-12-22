@@ -14,7 +14,7 @@ from .classfiles import CLASS_LIMIT, read_class
 from .decompile import DecompileOptions, decompile_mod, decompile_original
 from .inputs import InputError, open_input
 from .mcp import McpConfig
-from .pack import open_pack
+from .pack import ModPack, PackMod, open_pack
 from .port import MOD_ID, _build_gradle, _metadata, write_workspace
 from .port_plan import exact_minecraft, plan_port, render_plan
 from .rewrite_ai import ANALYZE, FEATURE_ID, IMPLEMENT, SIDES, Model, json_size, object_from_json
@@ -308,13 +308,21 @@ def _dependencies(static: dict) -> tuple[dict, list[str]]:
     return dependencies, gaps
 
 
-def _rewrite(pack, mod, options: Options, model: Model, java: str, work: Path, out: Path, runner: Path | None) -> dict:
-    old_version = exact_minecraft(pack, mod)
-    checksum = digest(mod.path)
+def _native_identity(mod: PackMod, override: str | None) -> tuple[list[str], str]:
     ids = sorted({row.mod_id for row in mod.audit.mods if row.mod_id})
-    native_id = options.mod_id or (ids[0].lower() if len(ids) == 1 else "")
+    native_id = override or (ids[0].lower() if len(ids) == 1 else "")
     if not MOD_ID.fullmatch(native_id) or native_id in RESERVED:
         raise InputError(f"Supply an unambiguous native --mod-id (found original IDs: {ids!r})")
+    return ids, native_id
+
+
+def _rewrite(pack: ModPack, mod: PackMod, options: Options, model: Model, java: str, work: Path, out: Path,
+             runner: Path | None, *, expected_sha256: str | None = None) -> dict:
+    old_version = exact_minecraft(pack, mod)
+    checksum = digest(mod.path)
+    if expected_sha256 and checksum != expected_sha256:
+        raise InputError("Original JAR changed since the pack rewrite inventory")
+    ids, native_id = _native_identity(mod, options.mod_id)
     if mod.corrupt_classes or not mod.classes:
         raise InputError("The selected original has missing or unreadable class bytecode")
     with open_input(mod.path) as original:
@@ -437,20 +445,29 @@ def _rewrite(pack, mod, options: Options, model: Model, java: str, work: Path, o
     return report
 
 
-def rewrite(input_path: Path, options: Options, model: Model) -> dict:
+def _trusted_runner(path: Path | None, flag: str) -> Path | None:
+    runner = path.expanduser().resolve() if path else None
+    if runner and not runner.is_file():
+        raise InputError(f"{flag} must be a trusted local executable, not a model-generated command")
+    return runner
+
+
+def _configuration(options: Options) -> tuple[Path, Path | None]:
     if not 16_000 <= options.context_chars <= 2_000_000 or not 1 <= options.attempts <= 8 or not 1 <= options.timeout <= 1800:
         raise InputError("Use 16,000–2,000,000 context characters, 1–8 attempts, and a 1–1800 second tool timeout")
     if bool(options.mcp) != bool(options.specialsource):
         raise InputError("Supply both --mcp and --specialsource for mapped decompilation, or neither")
     if options.oracle is None and not options.allow_preview:
         raise InputError("Supply --oracle for independent original/target checks, or explicitly allow an unverified preview")
-    runner = options.oracle.expanduser().resolve() if options.oracle else None
-    if runner and not runner.is_file():
-        raise InputError("--oracle must be a trusted local executable, not a model-generated command")
+    runner = _trusted_runner(options.oracle, "--oracle")
     output = options.output.expanduser()
     if output.exists() or output.is_symlink():
         raise InputError("Choose a new AI rewrite output directory")
-    out = output.resolve()
+    return output.resolve(), runner
+
+
+def rewrite(input_path: Path, options: Options, model: Model) -> dict:
+    out, runner = _configuration(options)
     java = require_jdk()
     with open_pack(input_path, ApiContext(profile=options.source_version), options.separate_mod) as pack:
         if out.is_relative_to(pack.root):

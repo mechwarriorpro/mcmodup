@@ -135,7 +135,7 @@ No input or staged JARs were published. These checks do not establish compatibil
 
 ### Model-backed native rewrites
 
-Use [`rewrite-mod`](ai-rewrites.md) to ask a configured local or hosted model to implement a native port from the selected original's decompiled code. This is separate from `update-pack`'s recipe and bytecode relinking previews. It does not require a prewritten per-mod source recipe and does not count a compile or an asset copy as gameplay verification.
+Use [`rewrite-mod` or `rewrite-pack`](ai-rewrites.md) to ask a configured local or hosted model to implement native ports from the selected originals' decompiled code. The pack mode stages the selected rewrites together or not at all. These commands are separate from `update-pack`'s recipe and bytecode relinking previews. They do not require a prewritten per-mod source recipe and do not count a compile or an asset copy as gameplay verification.
 
 ### Mixed original pack: Minechem, Voltz, Thaumcraft 4, GeoStrata, Mimicry and Random Things
 

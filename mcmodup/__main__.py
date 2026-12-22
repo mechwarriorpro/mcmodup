@@ -153,26 +153,30 @@ def _parser() -> argparse.ArgumentParser:
     ui.add_argument("--host", default="127.0.0.1", help="interface for the local workbench (default: 127.0.0.1)")
     ui.add_argument("--port", type=int, default=8765, help="local HTTP port (default: 8765)")
 
-    rewrite = commands.add_parser("rewrite-mod", help="have an AI scan an original JAR and implement, build, and check a native rewrite")
-    rewrite.add_argument("input", type=Path, help="original .jar/.zip or legacy pack containing the selected original")
-    _mod_selection(rewrite)
-    rewrite.add_argument("--source-version", choices=SOURCE_VERSIONS, help="verified original Minecraft version if not declared")
-    rewrite.add_argument("--mod-id", help="native mod ID override, also used for collision-free namespaces")
-    rewrite.add_argument("--vineflower", required=True, type=Path, metavar="TRUSTED_JAR", help="local Vineflower executable JAR")
-    rewrite.add_argument("--mcp", type=Path, help="optional exact-version MCP configuration for readable legacy references")
-    rewrite.add_argument("--specialsource", type=Path, metavar="TRUSTED_JAR", help="local SpecialSource JAR, required with --mcp")
-    rewrite.add_argument("--mcp-side", choices=("client", "server"), help="mapping input side (default: client)")
-    rewrite.add_argument("--api-base", required=True, help="chat-completions API base; selected decompiled code is sent to this endpoint")
-    rewrite.add_argument("--model", required=True, help="model ID served by the configured endpoint")
-    rewrite.add_argument("--api-key-env", metavar="VAR", help="optional environment variable holding the endpoint's API key")
-    rewrite.add_argument("--oracle", type=Path, metavar="TRUSTED_EXECUTABLE", help="independent, isolated original/target observation runner")
-    rewrite.add_argument("--allow-unverified-preview", action="store_true", help="allow a compiled candidate with untested features; never ignores a measured mismatch")
-    rewrite.add_argument("--attempts", type=int, default=3, help="maximum fresh implementation/build attempts (default: 3)")
-    rewrite.add_argument("--context-chars", type=int, default=120_000, help="JSON context budget per model request (default: 120000)")
-    rewrite.add_argument("--timeout", type=int, default=600, help="seconds per local tool or observation run (default: 600)")
-    rewrite.add_argument("--api-timeout", type=int, default=180, help="seconds per inference request (default: 180)")
-    rewrite.add_argument("--output", "-o", required=True, type=Path, help="fresh private folder for source, report and any candidate JAR")
-    rewrite.add_argument("--json", action="store_true", help="print the report as JSON")
+    rewrite_mod = commands.add_parser("rewrite-mod", help="analyze, generate, build and check a native rewrite of one original")
+    _mod_selection(rewrite_mod)
+    rewrite_mod.add_argument("--mod-id", help="native mod ID override, also used for collision-free namespaces")
+    rewrite_pack = commands.add_parser("rewrite-pack", help="rewrite original pack archives and stage them as a group")
+    rewrite_pack.add_argument("--mod", metavar="ARCHIVE", action="append", default=[], help="select an original by path (repeatable; default: all)")
+    rewrite_pack.add_argument("--pack-oracle", type=Path, metavar="TRUSTED_EXECUTABLE", help="observe the combined candidate on a client and dedicated server")
+    for command in (rewrite_mod, rewrite_pack):
+        command.add_argument("input", type=Path, help="original .jar/.zip or legacy pack directory/archive")
+        command.add_argument("--source-version", choices=SOURCE_VERSIONS, help="verified original Minecraft version if not declared")
+        command.add_argument("--vineflower", required=True, type=Path, metavar="TRUSTED_JAR", help="local Vineflower executable JAR")
+        command.add_argument("--mcp", type=Path, help="optional exact-version MCP configuration for readable legacy references")
+        command.add_argument("--specialsource", type=Path, metavar="TRUSTED_JAR", help="local SpecialSource JAR, required with --mcp")
+        command.add_argument("--mcp-side", choices=("client", "server"), help="mapping input side (default: client)")
+        command.add_argument("--api-base", required=True, help="chat-completions API base; selected decompiled code is sent to this endpoint")
+        command.add_argument("--model", required=True, help="model ID served by the configured endpoint")
+        command.add_argument("--api-key-env", metavar="VAR", help="optional environment variable holding the endpoint's API key")
+        command.add_argument("--oracle", type=Path, metavar="TRUSTED_EXECUTABLE", help="independent, isolated original/target observation runner")
+        command.add_argument("--allow-unverified-preview", action="store_true", help="allow a compiled candidate with untested features; never ignores a measured mismatch")
+        command.add_argument("--attempts", type=int, default=3, help="maximum fresh implementation/build attempts (default: 3)")
+        command.add_argument("--context-chars", type=int, default=120_000, help="JSON context budget per model request (default: 120000)")
+        command.add_argument("--timeout", type=int, default=600, help="seconds per local tool or observation run (default: 600)")
+        command.add_argument("--api-timeout", type=int, default=180, help="seconds per inference request (default: 180)")
+        command.add_argument("--output", "-o", required=True, type=Path, help="fresh private folder for source, report and any candidate JAR")
+        command.add_argument("--json", action="store_true", help="print the report as JSON")
 
     build = commands.add_parser("build-jars", help="compile the built-in native source ports and stage tested JARs")
     build.add_argument("input", type=Path, help="installed pack with the exact legacy JARs under mods/")
@@ -263,18 +267,32 @@ def main(argv: list[str] | None = None) -> int:
                 jar = build_testbed(*originals, args.output, **options)
             print(f"Built {jar}. Put only this testbed JAR in a fresh NeoForge {NEOFORGE_VERSION} instance's mods folder.")
             print(f"Incomplete private-use preview. See {REPORT_NAME} for exact inputs, tests and gaps.")
-        elif args.command == "rewrite-mod":
+        elif args.command in {"rewrite-mod", "rewrite-pack"}:
             from .rewrite import REPORT, Options, rewrite
             from .rewrite_ai import Endpoint
 
             if args.mcp_side and not args.mcp:
                 raise InputError("--mcp-side requires --mcp.")
             endpoint = Endpoint(args.api_base, args.model, args.api_key_env, args.api_timeout)
-            options = Options(output=args.output, vineflower=args.vineflower, selection=args.mod, separate_mod=args.mod_jar,
-                              source_version=args.source_version, mod_id=args.mod_id, mcp=args.mcp,
+            pack_mode = args.command == "rewrite-pack"
+            options = Options(output=args.output, vineflower=args.vineflower,
+                              selection=None if pack_mode else args.mod, separate_mod=None if pack_mode else args.mod_jar,
+                              source_version=args.source_version, mod_id=None if pack_mode else args.mod_id, mcp=args.mcp,
                               specialsource=args.specialsource, mcp_side=args.mcp_side or "client", oracle=args.oracle,
                               allow_preview=args.allow_unverified_preview, context_chars=args.context_chars,
                               attempts=args.attempts, timeout=args.timeout)
+            if pack_mode:
+                from .rewrite_pack import PACK_REPORT, rewrite_pack
+
+                report = rewrite_pack(args.input, options, endpoint, args.mod, args.pack_oracle)
+                if args.json:
+                    print(json.dumps(report, indent=2))
+                elif report["ready"]:
+                    print(f"Staged {report['staged_count']} native previews in {args.output / 'mods'}. No full-parity claim.")
+                    print(f"Original inputs, checks and gaps: {args.output / PACK_REPORT}")
+                else:
+                    print(f"Pack not staged. See {args.output / PACK_REPORT} for blocked originals or combined checks.")
+                return int(not report["ready"])
             report = rewrite(args.input, options, endpoint)
             if args.json:
                 print(json.dumps(report, indent=2))

@@ -33,6 +33,21 @@ LOCALE = f"assets/{MOD}/lang/en_US.lang"
 PIXEL = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+sYi0AAAAASUVORK5CYII=")
 
 
+def target_runtime(server: Path) -> dict:
+    platform = discover(server, include_server=True)
+    assert platform.neoforge == "21.1.267", platform.report()
+    return instance_runtime(server, platform).report()
+
+
+def prepare_modern_probe(root: Path) -> None:
+    server = root / "target"
+    runtime = target_runtime(server)
+    paths = [server / row["file"] for row in runtime["files"] if row["file"].endswith(".jar") and not row["file"].endswith("-extra.jar")]
+    paths.sort(key=lambda path: (0 if path.name.endswith("-server.jar") else 1 if path.name.endswith("-srg.jar") else 2, path.name))
+    compile_probe(FIXTURES / "ModernRewriteRegistryProbe.java", root / "target-probe", paths, legacy=False,
+                  metadata=_metadata(ModMetadata(""), "mcmodup_rewrite_check", "Rewrite comparison probe", "1.0.0", "Unlicense"))
+
+
 def oracle(root: Path, stage: str, artifact: Path, version: str) -> None:
     before = file_digest(artifact)
     scratch = Path.cwd()
@@ -51,13 +66,8 @@ def oracle(root: Path, stage: str, artifact: Path, version: str) -> None:
         shutil.copytree(root / "target", server)
         (server / "mods").mkdir(exist_ok=True)
         shutil.copyfile(artifact, server / "mods" / artifact.name)
-        platform = discover(server)
-        assert platform.neoforge == "21.1.267", platform.report()
-        runtime = instance_runtime(server, platform).report()
-        paths = [server / row["file"] for row in runtime["files"] if row["file"].endswith(".jar") and not row["file"].endswith("-extra.jar")]
-        paths.sort(key=lambda path: (0 if path.name.endswith("-server.jar") else 1 if path.name.endswith("-srg.jar") else 2, path.name))
-        probe = compile_probe(FIXTURES / "ModernRewriteRegistryProbe.java", scratch / "probe", paths, legacy=False,
-                              metadata=_metadata(ModMetadata(""), "mcmodup_rewrite_check", "Rewrite comparison probe", "1.0.0", "Unlicense"))
+        runtime = target_runtime(server)
+        probe = root / "target-probe" / "recipe-test-probe.jar"
         loader, release, launch = "neoforge", "21.1.267", shlex.split(runtime["launch"]["unix"])
     shutil.copyfile(probe, server / "mods" / ("probe-" + probe.name))
     observed = run_server(server, launch, legacy=legacy, success_marker="MCMODUP_REWRITE_OBS", failure_marker="MCMODUP_REWRITE_FAIL")
@@ -71,6 +81,7 @@ def oracle(root: Path, stage: str, artifact: Path, version: str) -> None:
 
 def check(root: Path) -> None:
     assert file_digest(root / "forge.jar", "sha1") == "25fd97f72beca728112256938e03e8105b1b78cc"
+    prepare_modern_probe(root)
     original = compile_probe(FIXTURES / "LegacyRewriteContent.java", root / "original-build", [root / "forge.jar"], legacy=True)
     with ZipFile(original, "a") as source:
         source.writestr(ART, PIXEL)

@@ -52,4 +52,33 @@ The original reports `"loader": "forge"` and its exact Forge version. Use stable
 
 For each case that actually exercises original resources, add `"resources": {"<observed path within the tested archive>": "<SHA-256 of bytes resolved at runtime>"}` alongside `side` and `value`. On the original side, list the original archive paths used; on the target side, list the corresponding native paths actually used. The updater corroborates hashes against each exact archive and compares the declared relocation (including converted locale JSON). For example, an item-render case can record the resolved sprite path and source bytes alongside its measured appearance. Do not list a file merely because it was found in the ZIP or mention a generated model JSON if it has no counterpart in the original. Missing a resource that the original used is a measured difference, even if the case's other values happen to match. In the report, `comparison.matched_assets` links observed original resources to the matching cases. The trusted runner must establish use; matching member hashes cannot establish it on their own.
 
-This backend currently rewrites **one selected original at a time** with a stock NeoForge build classpath. It doesn't automatically port third-party providers, discover or implement all necessary runtime probes, migrate legacy saves, or validate a multi-mod build. The tests include a scripted endpoint for repeatable protocol checks; that is not evidence that a live model can fully port either of the Minechem releases or the mixed pack. Existing deterministic preview commands remain available and are separate from this backend.
+## Rewrite a selection from a pack
+
+Use `rewrite-pack` if you need multiple originals updated together. It accepts an installed pack directory or a ZIP that contains the actual mod archives. By default it selects every archive (up to 32); repeat `--mod` to select a subset. It reads exact version declarations or versioned folders for each input. For archives without this evidence, supply a verified `--source-version` for a same-version selection rather than guessing based on filenames.
+
+```sh
+python -m mcmodup rewrite-pack OldPack --mod mods/First.jar --mod mods/Second.jar \
+  --vineflower /tools/vineflower.jar --api-base http://127.0.0.1:11434/v1 \
+  --model YOUR_MODEL --oracle /tools/observe-mod --pack-oracle /tools/observe-pack \
+  -o ./pack-rewrite-result
+```
+
+The same rewrite pipeline runs for each selected original. Distinct originals with the same legacy ID receive unique, reproducible native IDs based on source version and SHA-256; the same bytes selected twice are rejected. `rewrite-pack-report.json` records the IDs, hashes, individual reports and combined checks. JARs are staged together in `mods/`, never as a partial pack. If an original is blocked, the other candidates' reviewable projects remain in `candidates/` but no JARs are published.
+
+By default, the group also needs an independent combined client/dedicated-server check. `--pack-oracle` receives the absolute path to the scratch `mods/` directory and `1.21.1`. Copy only those JARs into disposable target runtimes, run the combined scenarios, and return JSON with `schema_version`, `minecraft`, `neoforge`, and `instances`. Each of `instances.client` and `instances.server` must contain `loaded` (exact generated mod IDs mapped to the SHA-256 of the JARs that actually loaded) and `checks` (named checks that passed). For example:
+
+```json
+{
+  "schema_version": 1, "minecraft": "1.21.1", "neoforge": "21.1.267",
+  "instances": {
+    "client": {"loaded": {"example": "<sha256>"}, "checks": {"world-entry": true}},
+    "server": {"loaded": {"example": "<sha256>"}, "checks": {"world-start": true}}
+  }
+}
+```
+
+Use `--allow-unverified-preview` only to try the group without complete evidence. It never skips a failed check from a supplied observer. Combined checks establish that the exact new JARs were exercised together; they don't replace the per-mod checks against the originals or prove that integrations match.
+
+## Current limits
+
+A rewrite still builds against stock NeoForge, not other generated providers. The tool reports dependencies it can't port and doesn't automatically discover or implement every necessary runtime probe, migrate legacy saves, or verify every behavior. The integration workflow uses a scripted endpoint for repeatable checks, not evidence that a live model can fully port either Minechem release or the mixed pack. The deterministic `update-pack` modes are separate from this backend.

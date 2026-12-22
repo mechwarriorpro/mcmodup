@@ -10,7 +10,7 @@ python -m mcmodup rewrite-mod Original.jar --source-version 1.7.10 \
   --model YOUR_MODEL --allow-unverified-preview -o ports/ai-rewrite
 ```
 
-The updater reads the original code, asks the model to implement its features in native NeoForge Java, copies the original assets, and retries failed builds with compiler feedback. Pass `--oracle` to compare independently measured behavior on the original and candidate; a measured mismatch blocks staging. No per-mod source recipe or matching bytecode is required. See the [AI rewrite guide](docs/ai-rewrites.md) for setup, privacy, comparison, and current limits.
+The updater reads the original code, asks the model to implement its features in native NeoForge Java, copies the original assets, and retries failed builds with compiler feedback. Pass `--oracle` to compare independently measured behavior on the original and candidate; a measured mismatch blocks staging. No per-mod source recipe or matching bytecode is required. Use `rewrite-pack` to run the same process across a selection and stage the new JARs together or not at all. See the [AI rewrite guide](docs/ai-rewrites.md) for setup, privacy, comparisons, and current limits.
 
 ## Build the one-JAR legacy testbed
 
