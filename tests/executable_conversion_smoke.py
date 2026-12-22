@@ -1,19 +1,24 @@
 """Convert an intact published mod, then exercise the real original and generated server JARs."""
 
 from argparse import ArgumentParser
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
 import os
 import shlex
+import shutil
 import subprocess
+from threading import Thread
 import time
 from zipfile import ZipFile
 
-from legacy_recipe_fixture import prepare, legacy_command
-from recipe_conversion_smoke import notice
+from legacy_recipe_fixture import prepare, legacy_command, run_server
+from recipe_conversion_smoke import FIXTURES, compile_probe, notice
 from updater_sample import fingerprints, run
 
+from mcmodup.audit import ModMetadata
+from mcmodup.port import _metadata
 from mcmodup.classfiles import class_entries, read_class
 from mcmodup.executable_conversion import PROVENANCE
 from mcmodup.runtime import file_digest
@@ -85,31 +90,81 @@ def idle_shutdown(instance: Path, command: list[str], *, old: bool) -> str:
     level = "FLAT" if old else "minecraft:flat"
     (instance / "server.properties").write_text(f"server-ip=127.0.0.1\nserver-port=0\nonline-mode=false\nlevel-type={level}\n"
                                                 "generate-structures=false\nview-distance=3\nsimulation-distance=3\n", encoding="utf-8")
-    start = time.monotonic()
     # No test-probe mod and no external stop command: the relinked code must actually stop the server.
-    result = subprocess.run(command, cwd=instance, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, errors="replace", timeout=140)
-    elapsed = time.monotonic() - start
-    output = result.stdout
-    assert result.returncode == 0 and "Done (" in output, output[-4500:]
-    expected = ("[SSS] Shutdown time: 1 minute(s), shutdown on launch: true",
-                "[SSS] Server empty - Server will shutdown in 1 minute(s)!",
-                "[SSS] Server empty - Server shutting down.", "Stopping server")
-    positions = [output.find(marker) for marker in expected]
-    assert positions == sorted(set(positions)) and positions[0] >= 0, output[-4500:]
-    assert elapsed >= 59 and "shutdownTimeInMinutes=1" in (instance / CONFIG).read_text(), elapsed
-    return f"Settings clamped zero to one minute, countdown armed, and the server shut down cleanly on its own ({elapsed:.0f}s from launch)."
+    recent = deque(maxlen=120)
+    armed, shutdown = {}, {}
+    with subprocess.Popen(command, cwd=instance, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors="replace") as process:
+        def observe() -> None:
+            for line in process.stdout:
+                recent.append(line)
+                if "[SSS] Server empty - Server will shutdown in 1 minute(s)!" in line:
+                    armed.setdefault("time", time.monotonic())
+                if "[SSS] Server empty - Server shutting down." in line:
+                    shutdown.setdefault("time", time.monotonic())
+
+        reader = Thread(target=observe, daemon=True)
+        reader.start()
+        try:
+            result = process.wait(timeout=140)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            result = -1
+        reader.join(timeout=5)
+    output = "".join(recent)
+    assert result == 0 and "Done (" in output and "Stopping server" in output, output[-4500:]
+    assert "[SSS] Shutdown time: 1 minute(s), shutdown on launch: true" in output, output[-4500:]
+    assert armed and shutdown, output[-4500:]
+    elapsed = shutdown["time"] - armed["time"]
+    assert 58 <= elapsed <= 80 and "shutdownTimeInMinutes=1" in (instance / CONFIG).read_text(), elapsed
+    return f"Zero clamped to one minute; the original logic stopped the server {elapsed:.1f}s after arming the countdown."
+
+
+def player_events(instance: Path, command: list[str], scratch: Path, runtime: dict | None = None) -> str:
+    old = runtime is None
+    (instance / CONFIG).write_text("shutdownTimeInMinutes=1\nshutdownOnLaunch=false\n", encoding="utf-8")
+    metadata = _metadata(ModMetadata(""), "mcmodup_exec_check", "Executable conversion test probe", "1.0.0", "Unlicense")
+    fixture = FIXTURES / ("LegacyExecutableSmoke.java" if old else "ModernExecutableSmoke.java")
+    jars = [instance / "forge.jar"] if old else [instance / row["file"] for row in runtime["files"] if row["file"].endswith(".jar")]
+    jars.sort(key=lambda path: (not path.name.endswith("-server.jar"), path.name))
+    probe = compile_probe(fixture, scratch, jars, legacy=old, metadata=metadata)
+    installed = instance / "mods" / probe.name
+    shutil.copyfile(probe, installed)
+    log = []
+    try:
+        run_server(instance, command, legacy=old, transcript=log,
+                   success_marker="MCMODUP_EXEC_EVENT_PASS", failure_marker="MCMODUP_EXEC_EVENT_FAIL")
+    finally:
+        installed.unlink()
+    assert any("[SSS] Shutdown time: 1 minute(s), shutdown on launch: false" in row for row in log), "original did not read false config"
+    observed = []
+    for row in log:
+        if "MCMODUP_EXEC_STEP " in row:
+            observed.append(row.partition("MCMODUP_EXEC_STEP ")[2].strip())
+        elif "[SSS] Server empty - Server will shutdown in 1 minute(s)!" in row:
+            observed.append("armed")
+        elif "[SSS] Player joined - Server shutdown cancelled." in row:
+            observed.append("cancelled")
+    assert observed == ["join_a", "join_b", "leave_a", "leave_last", "armed", "rejoin", "cancelled", "leave_again", "armed"], observed
+    return "Launch countdown disabled; two joins and non-last logout did nothing, last logout armed, rejoin cancelled, and final logout rearmed."
 
 
 def main(root: Path) -> None:
     modern, report = convert(root)
     legacy = root / "legacy-instance"
     prepare(legacy, root / "source", VERSION)
+    legacy_launch = legacy_command(VERSION, [])
+    modern_launch = shlex.split(report["instance_runtime"]["launch"]["unix"])
     with ThreadPoolExecutor(max_workers=2) as pool:
-        original = pool.submit(idle_shutdown, legacy, legacy_command(VERSION, []), old=True)
-        converted = pool.submit(idle_shutdown, modern, shlex.split(report["instance_runtime"]["launch"]["unix"]), old=False)
+        original = pool.submit(idle_shutdown, legacy, legacy_launch, old=True)
+        converted = pool.submit(idle_shutdown, modern, modern_launch, old=False)
         for name, result in (("Original Forge", original), ("Generated NeoForge", converted)):
             notice(f"{name} idle shutdown matched", result.result())
+        original = pool.submit(player_events, legacy, legacy_launch, root / "legacy-player-probe")
+        converted = pool.submit(player_events, modern, modern_launch, root / "modern-player-probe", report["instance_runtime"])
+        for name, result in (("Original Forge", original), ("Generated NeoForge", converted)):
+            notice(f"{name} player event trace matched", result.result())
 
 
 if __name__ == "__main__":

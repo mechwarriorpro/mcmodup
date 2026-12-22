@@ -141,7 +141,7 @@ def input_cases(root: Path, output: Path, report: dict, version: str, mod_id: st
     return path
 
 
-def compile_probe(source: Path, scratch: Path, classpath: list[Path], *, legacy: bool) -> Path:
+def compile_probe(source: Path, scratch: Path, classpath: list[Path], *, legacy: bool, metadata: str | None = None) -> Path:
     classes = scratch / "classes"
     classes.mkdir(parents=True)
     artifact = scratch / "recipe-test-probe.jar"
@@ -153,7 +153,7 @@ def compile_probe(source: Path, scratch: Path, classpath: list[Path], *, legacy:
         for path in classes.rglob("*.class"):
             jar.write(path, path.relative_to(classes).as_posix())
         if not legacy:
-            jar.writestr("META-INF/neoforge.mods.toml", _metadata(ModMetadata(""), "mcmodup_recipecheck", "Recipe parity probe", "1.0.0", "Unlicense"))
+            jar.writestr("META-INF/neoforge.mods.toml", metadata or _metadata(ModMetadata(""), "mcmodup_recipecheck", "Recipe parity probe", "1.0.0", "Unlicense"))
     return artifact
 
 

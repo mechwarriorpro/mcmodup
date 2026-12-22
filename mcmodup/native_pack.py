@@ -491,6 +491,9 @@ def _with_automatic_conversions(state: UpdateInventory) -> None:
                                               "Automatic translation supports only a single-class literal recipe archive, "
                                               "not general legacy bytecode.")
             continue
+        if use_executable and item.version != executable.SOURCE_VERSION:
+            state.conversion_issues[label] = f"Executable conversion currently supports only Forge {executable.SOURCE_VERSION}."
+            continue
         runtime_version = state.source_platform.legacy
         evidence = {e.kind for e in item.audit.audit.version_evidence if e.version == item.version}
         # A matching runtime is sufficient, but a mixed workspace can have a

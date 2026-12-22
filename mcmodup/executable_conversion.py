@@ -27,7 +27,7 @@ PROFILE = "forge1710-server-events-v1"
 SOURCE_VERSION = "1.7.10"
 TEMPLATES = Path(__file__).with_name("templates") / "executable"
 MAX_TOTAL = 16 * 1024 * 1024
-MAX_CLASSES = 256
+MAX_CLASSES = 1024
 _FML = "cpw/mods/fml/common/"
 _EVENT = _FML + "event/"
 _PLAYER_EVENT = _FML + "gameevent/PlayerEvent"
@@ -170,11 +170,13 @@ def analyze(path: Path, version: str) -> ExecutableConversion:
                 if line.strip() and line.partition(": ")[0].casefold() not in _MANIFEST_KEYS:
                     raise InputError(f"unsupported manifest hook or attribute {line.partition(':')[0]!r}")
             resources.remove("META-INF/MANIFEST.MF")
+        unmapped = []
         for member in sorted(resources - {"mcmod.info"}):
             if not _DOCUMENT.fullmatch(member):
-                raise InputError(f"no executable resource mapping for {member!r}")
-            original.read(member, 128 * 1024)
-            documents.append(member)
+                unmapped.append(member)
+            else:
+                original.read(member, 128 * 1024)
+                documents.append(member)
         infos = []
         for owner, member in classes.items():
             data = original.read(member, CLASS_LIMIT)
@@ -240,6 +242,8 @@ def analyze(path: Path, version: str) -> ExecutableConversion:
         if missing:
             detail = ", ".join(sorted(missing)[:10])
             raise InputError(f"{len(missing)} unsupported JVM reference(s); no stubs generated: {detail}")
+        if unmapped:
+            raise InputError(f"no executable resource mapping for {unmapped[0]!r} ({len(unmapped)} unsupported entries)")
         lifecycle = tuple(handlers["lifecycle"])
         if not lifecycle or len(lifecycle) != len({label.partition("(")[2] for label in lifecycle}):
             raise InputError("expected unambiguous legacy lifecycle handlers")
@@ -259,6 +263,30 @@ def _tool(command: list[str], cwd: Path, description: str) -> None:
         raise InputError(f"{description} failed: {exc}") from exc
     if result.returncode:
         raise InputError(f"{description} failed: {(result.stderr or result.stdout).strip()[:3500]}")
+
+
+def _check_bridge(classes: Path, namespace: str) -> None:
+    def mapped(owner: str) -> str:
+        return _TYPES.get(owner, owner).replace("@", namespace)
+
+    compiled = {info.owner: info for path in (classes / namespace).glob("*.class") if (info := read_class(path.read_bytes()))}
+    if any(name.startswith("@") and mapped(owner) not in compiled for owner, name in _TYPES.items()):
+        raise InputError("compiled bridge is missing an advertised adapter type")
+    for source, name in _MEMBERS.items():
+        desc = DESCRIPTOR_CLASSES.sub(lambda match: "L" + mapped(match[1]), source.descriptor)
+        declaring = mapped(source.owner)
+        flags = 0
+        seen = set()
+        while declaring in compiled and declaring not in seen:
+            seen.add(declaring)
+            info = compiled[declaring]
+            if (name, desc) in info.members:
+                flags = info.members[name, desc]
+                break
+            declaring = info.parents[0] if info.parents else ""
+        static = name in {"instance", "getServer"}
+        if not flags & 1 or bool(flags & 8) != static:
+            raise InputError(f"compiled bridge does not implement the advertised ABI for {source.key}")
 
 
 def build(conversion: ExecutableConversion, original: Path, target: Path, runtime: InstanceRuntime, scratch: Path) -> Path:
@@ -310,6 +338,7 @@ public final class Entrypoint {{
 ''', encoding="utf-8")
     _tool([_java_bin("javac"), "--release", "21", "-proc:none", "-encoding", "UTF-8", "-cp", os.pathsep.join(map(str, library_paths)),
            "-d", str(classes_dir), str(bridge), str(entry)], scratch, "NeoForge bridge compilation")
+    _check_bridge(classes_dir, bridge_path)
     meta = ModMetadata("", description=conversion.description, authors=conversion.authors)
     metadata = _metadata(meta, conversion.mod_id, conversion.name, conversion.version, conversion.license)
     resources["META-INF/neoforge.mods.toml"] = metadata.replace(f"[{NEOFORGE_VERSION},21.2)", f"[{NEOFORGE_VERSION}]").encode("utf-8")

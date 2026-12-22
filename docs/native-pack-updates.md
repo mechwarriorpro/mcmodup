@@ -79,6 +79,10 @@ The [original recipe workflow](../.github/workflows/recipe-conversion.yml) downl
 
 These hand-picked previews do not count toward full parity. The [random original-only benchmark](https://github.com/mechwarriorpro/mcmodup/actions/runs/51035062064) is separate: 0 of 3 originals (Xaero’s Minimap, BdLib, and The Twilight Forest) produced a JAR, even with recipe preview enabled. Two official native controls staged and booted; neither is an automatic conversion.
 
+## Preview executable conversion
+
+For the [original-code backend](executable-conversion.md), use `--original-only --allow-executable-preview` instead of `--allow-recipe-preview`. It relinks every class from one supported Forge 1.7.10 mod to an implemented server API bridge and stages into a fresh instance. This preview uses a stock NeoForge 21.1.267 server install and JDK 21. The original code is retained; unknown API calls or resources block the archive rather than being stubbed out. This mode does not certify parity or convert Minechem.
+
 ## Different releases of selected originals and their dependencies
 
 Keep legacy originals grouped by Minecraft release (for example, `mods/1.6.4/` and `mods/1.7.10/`). The updater resolves release evidence per archive; this is a workspace layout, not an old Forge installation that runs both releases. If distinct selected originals share an ID, the planner reports `legacy_selection_conflicts` unless distinct SHA-bound recipes are supplied for them. It will not count one modern JAR as preserving both originals. A global ID alias alone cannot separate class, registry, resource and save identities. The [paired Minechem recipes](source-port-builds.md#both-exact-minechem-releases-linked-previews) demonstrate isolation for a fresh world, not a migration of either old registry.
