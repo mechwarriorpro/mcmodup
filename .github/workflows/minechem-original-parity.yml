@@ -12,6 +12,7 @@ on:
       - '.github/workflows/minechem-original-parity.yml'
       - 'mcmodup/machines.py'
       - 'mcmodup/minechem_final_synthesis.py'
+      - 'mcmodup/minechem_crafting.py'
       - 'mcmodup/templates/minechem/final-*.txt'
       - 'mcmodup/minechem_materials.py'
       - 'mcmodup/minechem_effects.py'

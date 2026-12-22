@@ -128,7 +128,6 @@ def resolve(key: str, namespace: str, ids: dict[str, str]) -> tuple[str, bool]:
 def asset_paths(namespace: str) -> dict[str, str]:
     return {f"assets/minechem/textures/{old}.png": f"assets/{namespace}/textures/{new}.png" for old, new in (
         ("gui/SynthesisGUI", "gui/final_synthesis"), ("blocks/blockSynthesis", "block/synthesizer"),
-        ("items/AtomicManipulator", "item/atomic_manipulator"),
     )}
 
 

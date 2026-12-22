@@ -226,17 +226,9 @@ def project(namespace: str, package: str, ids: dict[str, str], names: dict[str, 
         files[f"{assets}/models/item/{block}.json"] = out({"parent": model})
         files[f"{data}/loot_table/blocks/{block}.json"] = out({"type": "minecraft:block", "pools": [{"rolls": 1,
             "conditions": [{"condition": "minecraft:survives_explosion"}], "entries": [{"type": "minecraft:item", "name": id_}]}]})
-    lead = chemical_id("e82" if prepaid else "e81", ids)
-    files[f"{data}/recipe/leaded_chest.json"] = out({"type": "minecraft:crafting_shaped", "category": "misc", "pattern": ["LLL", "LCL", "LLL"],
-        "key": {"L": {"item": lead}, "C": {"item": "minecraft:chest"}}, "result": {"id": f"{namespace}:leaded_chest"}})
-    if not prepaid:
-        files[f"{data}/recipe/convert_chemical_storage.json"] = out({"type": "minecraft:crafting_shapeless", "category": "misc",
-            "ingredients": [{"item": f"{namespace}:chemical_storage"}], "result": {"id": f"{namespace}:leaded_chest"}})
-    else:
+    if prepaid:
         locales[f"item.{namespace}.test_tube"] = "Empty Test Tube"
         files[f"{assets}/models/item/test_tube.json"] = out({"parent": "minecraft:item/generated", "textures": {"layer0": f"{namespace}:item/test_tube"}})
-        files[f"{data}/recipe/test_tube.json"] = out({"type": "minecraft:crafting_shaped", "category": "misc", "pattern": ["P P", " P "],
-            "key": {"P": {"item": "minecraft:glass_pane"}}, "result": {"id": f"{namespace}:test_tube"}})
         for kind in ("chemical_bucket_fill", "chemical_bucket_empty"):
             files[f"{data}/recipe/{kind}.json"] = out({"type": f"{namespace}:{kind}", "category": "misc"})
     for fluid in fluids:

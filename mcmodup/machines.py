@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-from . import minechem_effects, minechem_final_synthesis, minechem_materials, minechem_matter, minechem_polytool
+from . import minechem_crafting, minechem_effects, minechem_final_synthesis, minechem_materials, minechem_matter, minechem_polytool
 from .catalogs import CatalogEntry
 from .inputs import InputError
 
@@ -435,20 +435,23 @@ def machine_project(namespace: str, package: str, entries: list[CatalogEntry], r
     files[f"{assets}/models/item/chemist_journal.json"] = document({
         "parent": "minecraft:item/generated", "textures": {"layer0": "minecraft:item/writable_book"},
     })
-    # Both originals use a book and glass. The pane variant prevents the .394
-    # preview from capturing FINAL's craft when the two are installed together.
-    files[f"{data}/{namespace}/recipe/chemist_journal.json"] = document({
-        "type": "minecraft:crafting_shapeless", "category": "misc",
-        "ingredients": [{"item": "minecraft:book"}, {"item": "minecraft:glass_pane" if prepaid else "minecraft:glass"}],
-        "result": {"id": f"{namespace}:chemist_journal", "count": 1},
-    })
+    if clone_journal:
+        craft_files, names = minechem_crafting.project(namespace, ids, prepaid=prepaid, reactors=linked_decomposer)
+        files.update(craft_files)
+        locales.update(names)
+    else:
+        files[f"{data}/{namespace}/recipe/chemist_journal.json"] = document({
+            "type": "minecraft:crafting_shapeless", "category": "misc",
+            "ingredients": [{"item": "minecraft:book"}, {"item": "minecraft:glass"}],
+            "result": {"id": f"{namespace}:chemist_journal", "count": 1},
+        })
     blocks = []
     for block, name, texture, pattern, keys in (
         ("synthesizer", "Chemical Synthesizer", "minecraft:block/lapis_block", ["IRI", "IPI", "IDI"],
          {"I": "iron_ingot", "R": "redstone", "P": "piston", "D": "diamond"}),
         ("decomposer", "Chemical Decomposer", "minecraft:block/iron_block", ["III", "IPI", "IRI"],
          {"I": "iron_ingot", "R": "redstone", "P": "piston"}),
-        # A spyglass stands in for the legacy lens chain in this partial profile.
+        # Only the unpinned, generic converter substitutes a spyglass for the lens.
         ("microscope", "Microscope", "minecraft:block/polished_andesite", [" LI", " PI", "III"],
          {"I": "iron_ingot", "L": "spyglass", "P": "glass_pane"}),
     ):
@@ -463,33 +466,16 @@ def machine_project(namespace: str, package: str, entries: list[CatalogEntry], r
             "type": "minecraft:block", "pools": [{"rolls": 1, "conditions": [{"condition": "minecraft:survives_explosion"}],
                                                   "entries": [{"type": "minecraft:item", "name": identifier}]}],
         })
-        # Separate the two native recipes when both releases are loaded. These
-        # are preview recipes, not imports of the original progression.
-        if prepaid:
-            keys = {**keys, "I": "copper_ingot"}
-        # Keep the blocks craftable without the currently unported prerequisites.
-        files[f"{data}/{namespace}/recipe/{block}.json"] = document({
-            "type": "minecraft:crafting_shaped", "category": "misc", "pattern": pattern,
-            "key": {symbol: {"item": f"minecraft:{item}"} for symbol, item in keys.items()},
-            "result": {"id": identifier, "count": 1},
-        })
+        if mode == DecomposerMode.BATCH:
+            files[f"{data}/{namespace}/recipe/{block}.json"] = document({
+                "type": "minecraft:crafting_shaped", "category": "misc", "pattern": pattern,
+                "key": {symbol: {"item": f"minecraft:{item}"} for symbol, item in keys.items()},
+                "result": {"id": identifier, "count": 1},
+            })
     if final:
         files[f"{assets}/models/block/synthesizer.json"] = document({
             "parent": "minecraft:block/cube_all", "textures": {"all": f"{namespace}:block/synthesizer"},
         })
-        locales[f"item.{namespace}.atomic_manipulator"] = "Atomic Manipulator"
-        files[f"{assets}/models/item/atomic_manipulator.json"] = document({
-            "parent": "minecraft:item/generated", "textures": {"layer0": f"{namespace}:item/atomic_manipulator"},
-        })
-        files[f"{data}/{namespace}/recipe/atomic_manipulator.json"] = document({
-            "type": "minecraft:crafting_shaped", "category": "misc", "pattern": ["PPP", "PIP", "PPP"],
-            "key": {"P": {"item": "minecraft:piston"}, "I": {"item": "minecraft:iron_block"}},
-            "result": {"id": f"{namespace}:atomic_manipulator", "count": 1},
-        })
-        path = f"{data}/{namespace}/recipe/synthesizer.json"
-        recipe = json.loads(files[path])
-        recipe["key"]["P"] = {"item": f"{namespace}:atomic_manipulator"}
-        files[path] = document(recipe)
     files[f"{data}/minecraft/tags/block/mineable/pickaxe.json"] = document(
         {"replace": False, "values": [f"{namespace}:{block}" for block in blocks + (["uranium_ore"] if clone_journal else [])]})
     return files, locales

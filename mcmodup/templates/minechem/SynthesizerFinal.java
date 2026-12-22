@@ -21,7 +21,6 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.MenuType;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseEntityBlock;
@@ -85,8 +84,7 @@ final class SynthesizerFinal extends BaseEntityBlock {
             event.registerBlockEntity(Capabilities.ItemHandler.BLOCK, ENTITY.get(),
                 (tile, side) -> tile.faces.get(side == null ? Direction.UP : side));
         });
-        return List.of(items.registerSimpleBlockItem(BLOCK), decomposer,
-            items.registerSimpleItem("atomic_manipulator", new Item.Properties()));
+        return List.of(items.registerSimpleBlockItem(BLOCK), decomposer);
     }
 
     @Override protected MapCodec<SynthesizerFinal> codec() { return CODEC; }

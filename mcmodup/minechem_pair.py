@@ -7,7 +7,7 @@ import shutil
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from . import NEOFORGE_VERSION, minechem_final_synthesis, minechem_matter, minechem_ore, minechem_polytool, minechem_reactors
+from . import NEOFORGE_VERSION, minechem_crafting, minechem_final_synthesis, minechem_matter, minechem_ore, minechem_polytool, minechem_reactors
 from .api import ClassLocation
 from .catalogs import PROFILES, RELEASE_394_PROFILE, RELEASE_394_SHA256, CatalogEntry, Profile
 from .classfiles import CLASS_LIMIT
@@ -25,7 +25,7 @@ STACK = "net/minecraft/item/ItemStack"
 RESOURCE = "src/main/resources/"
 FINAL = PROFILES["minechem-chemistry"]
 RELEASE_394 = PROFILES[RELEASE_394_PROFILE]
-VERSIONS = {FINAL.namespace: "1.3.16-partial", RELEASE_394.namespace: "1.4.18-partial"}
+VERSIONS = {FINAL.namespace: "1.3.17-partial", RELEASE_394.namespace: "1.4.19-partial"}
 FEATURES = minechem_reactors.FEATURES | {"Buffered iron decomposition and saved remaining output": "savedbufferdrains",
             "Original decomposer output-slot method": "linkedslotrule",
             "Journal cloning preserves discovery and selection components": "journalcloningpreservescomponents"}
@@ -44,7 +44,7 @@ def chemistry_gameplay_checks(package: str, test_namespace: str, prepaid: bool) 
             .replace("@CLASS@", name).replace("@PREFIX@", "release394" if prepaid else "final").replace("@PREPAID@", str(prepaid).lower()))
 
 
-FEATURES_394 = FEATURES | gameplay_features(True) | minechem_polytool.features(True) | minechem_matter.features(True) | minechem_ore.features(True) | {"All 198 measured item and molecule decomposition rules": "materialdecompositionmatchestrace",
+FEATURES_394 = FEATURES | minechem_crafting.features(True) | gameplay_features(True) | minechem_polytool.features(True) | minechem_matter.features(True) | minechem_ore.features(True) | {"All 198 measured item and molecule decomposition rules": "materialdecompositionmatchestrace",
                            "5,000 mB water tank, shared input priority and buffer save": "watertankroundtripandpriority",
                            "Measured .394 synthesis batches with exact ghost slot counts and extraction cost": "exactsynthesisbatches",
                            "Ghost editing and saved synthesis, no unpaid extraction": "ghosteditingandsavedsynthesis",
@@ -54,7 +54,7 @@ FEATURES_394 = FEATURES | gameplay_features(True) | minechem_polytool.features(T
                            "Sided journal automation and on-extraction payment": "sidedjournalandpaidextraction"}
 
 
-FEATURES_FINAL = FEATURES | gameplay_features(False) | minechem_polytool.features(False) | minechem_matter.features(False) | minechem_ore.features(False) | {"FINAL fluid boundary, volatile remainder and saved converted water": "finalwaterintakeandsave"} | minechem_final_synthesis.FEATURES
+FEATURES_FINAL = FEATURES | minechem_crafting.features(False) | gameplay_features(False) | minechem_polytool.features(False) | minechem_matter.features(False) | minechem_ore.features(False) | {"FINAL fluid boundary, volatile remainder and saved converted water": "finalwaterintakeandsave"} | minechem_final_synthesis.FEATURES
 
 
 def final_water_checks(package: str, test_namespace: str) -> str:
@@ -150,7 +150,8 @@ def _recipe(original: Path, profile: Profile, checksum: str, output: Path) -> di
     locations = [ClassLocation(original, owner + ".class", owner) for owner in profile.owners]
     entries = _catalog_entries(profile, locations)
     reactor_icons = minechem_reactors.asset_paths(namespace, prepaid)
-    synthesis_icons = minechem_polytool.asset_paths(namespace) | minechem_matter.asset_paths(namespace, prepaid)
+    synthesis_icons = (minechem_polytool.asset_paths(namespace) | minechem_matter.asset_paths(namespace, prepaid)
+                       | minechem_crafting.asset_paths(namespace))
     if not prepaid:
         synthesis_icons.update(minechem_final_synthesis.asset_paths(namespace))
     with open_input(original) as source:
@@ -180,6 +181,9 @@ def _recipe(original: Path, profile: Profile, checksum: str, output: Path) -> di
     java_root = package.replace(".", "/")
     minechem_reactors.add_project(files, namespace, package, entries, release_394=prepaid)
     files[f"src/main/java/{java_root}/ReactorChecks.java"] = minechem_reactors.checks(package, namespace, namespace, prepaid)
+    ids = minechem_final_synthesis.chemical_ids(namespace, entries)
+    files[f"src/main/java/{java_root}/{minechem_crafting.check_name(prepaid)}.java"] = minechem_crafting.checks(
+        package, namespace, namespace, ids, prepaid=prepaid, reactors=True)
     files[RESOURCE + f"data/{namespace}/structure/reactor_room.nbt"] = empty_test_structure(29)
     tests = f"{java_root}/DecomposerChecks"
     files[f"src/main/java/{tests}.java"] = ((TEMPLATES / "minechem/DecomposerChecks.java").read_text(encoding="utf-8")
@@ -190,7 +194,7 @@ def _recipe(original: Path, profile: Profile, checksum: str, output: Path) -> di
     files[f"src/main/java/{java_root}/PolytoolChecks{suffix}.java"] = minechem_polytool.checks(package, namespace, namespace, entries, prepaid)
     files[RESOURCE + f"data/{namespace}/structure/polytool_room.nbt"] = empty_test_structure(11)
     files[f"src/main/java/{java_root}/MatterChecks{suffix}.java"] = minechem_matter.checks(package, namespace, namespace,
-        minechem_final_synthesis.chemical_ids(namespace, entries), prepaid)
+        ids, prepaid)
     files[f"src/main/java/{java_root}/{minechem_ore.check_name(prepaid)}.java"] = minechem_ore.checks(package, namespace, namespace, prepaid)
     files[f"src/main/java/{java_root}/JournalCloneChecks.java"] = journal_clone_checks(package, namespace, namespace)
     if prepaid:

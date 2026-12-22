@@ -9,6 +9,7 @@ on:
       - 'mcmodup/__main__.py'
       - 'mcmodup/minechem_pair.py'
       - 'mcmodup/minechem_final_synthesis.py'
+      - 'mcmodup/minechem_crafting.py'
       - 'mcmodup/minechem_materials.py'
       - 'mcmodup/minechem_effects.py'
       - 'mcmodup/minechem_polytool.py'
@@ -36,6 +37,7 @@ on:
       - 'tests/fixtures/GeoConnectedClientSmoke.java'
       - 'tests/test_legacy_testbed.py'
       - 'tests/test_minechem_reactors.py'
+      - 'tests/test_minechem_crafting.py'
       - 'tests/test_minechem_final_synthesis.py'
       - 'tests/test_minechem_polytool.py'
       - 'tests/test_minechem_matter.py'
@@ -62,6 +64,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -p 'test_legacy_testbed.py' -v
           python -m unittest discover -s tests -p 'test_minechem_reactors.py' -v
+          python -m unittest discover -s tests -p 'test_minechem_crafting.py' -v
           python -m unittest discover -s tests -p 'test_minechem_final_synthesis.py' -v
           python -m unittest discover -s tests -p 'test_minechem_polytool.py' -v
           python -m unittest discover -s tests -p 'test_minechem_matter.py' -v

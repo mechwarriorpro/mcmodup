@@ -95,8 +95,7 @@ final class ReactorMachines {
         fissionBlueprint = items.registerSimpleItem("fission_blueprint");
         var entries = new ArrayList<DeferredItem<?>>();
         entries.addAll(List.of(items.registerSimpleBlockItem(PROJECTOR), items.registerSimpleBlockItem(CASING),
-                items.registerSimpleBlockItem(COIL), fusionBlueprint, fissionBlueprint, items.registerSimpleItem("concave_lens"),
-                items.registerSimpleItem("convex_lens"), items.registerSimpleItem("microscope_lens"), items.registerSimpleItem("projector_lens")));
+                items.registerSimpleBlockItem(COIL), fusionBlueprint, fissionBlueprint));
         if (!RF) {
             fusionStar = items.registerSimpleItem("fusion_star", new Item.Properties().durability(2_000));
             entries.add(fusionStar);

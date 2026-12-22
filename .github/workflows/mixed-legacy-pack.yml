@@ -19,6 +19,7 @@ on:
       - 'mcmodup/method_ports.py'
       - 'mcmodup/minechem_pair.py'
       - 'mcmodup/minechem_final_synthesis.py'
+      - 'mcmodup/minechem_crafting.py'
       - 'mcmodup/minechem_materials.py'
       - 'mcmodup/minechem_effects.py'
       - 'mcmodup/minechem_polytool.py'

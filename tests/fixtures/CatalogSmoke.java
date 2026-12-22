@@ -500,8 +500,8 @@ public final class CatalogSmoke {
         var piston = new ItemStack(Items.PISTON);
         var dust = new ItemStack(Items.REDSTONE);
         var diamond = new ItemStack(Items.DIAMOND);
-        check(helper, CraftingInput.of(3, 3, List.of(iron, iron, iron, iron, piston, iron, iron, dust, iron)), MINECHEM, "decomposer");
         var manipulator = FINAL_BUFFER ? stack(helper, MINECHEM, "atomic_manipulator") : piston;
+        check(helper, CraftingInput.of(3, 3, List.of(iron, iron, iron, iron, manipulator, iron, iron, dust, iron)), MINECHEM, "decomposer");
         check(helper, CraftingInput.of(3, 3, List.of(iron, dust, iron, iron, manipulator, iron, iron, diamond, iron)), MINECHEM, "synthesizer");
         var lensId = ResourceLocation.fromNamespaceAndPath(MINECHEM, "microscope_lens");
         var microscopeLens = new ItemStack(BuiltInRegistries.ITEM.containsKey(lensId) ? BuiltInRegistries.ITEM.get(lensId) : Items.SPYGLASS);

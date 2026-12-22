@@ -7,7 +7,7 @@ import subprocess
 import zipfile
 
 from mcmodup.audit import ModMetadata
-from mcmodup import minechem_final_synthesis, minechem_matter, minechem_ore, minechem_polytool
+from mcmodup import minechem_crafting, minechem_final_synthesis, minechem_matter, minechem_ore, minechem_polytool
 from mcmodup.catalogs import RELEASE_394_SHA256, CatalogEntry
 from mcmodup.machines import FINAL_LEGACY_SHA256, DecomposerMode, machine_recipes
 from mcmodup.method_ports import PROVENANCE
@@ -36,7 +36,7 @@ def check_minechem_artifacts(final: Path, release394: Path) -> list[CatalogEntry
         entries = [CatalogEntry(row["new_id"].split(":", 1)[1], "", "", (), row) for row in catalog["entries"]]
         linked = PROVENANCE in right.namelist()
         rules = machine_recipes(RELEASE_394.namespace, entries, mode=DecomposerMode.RELEASE_394, linked=linked)
-        assert sum(rule.machine == "decomposer" for rule in rules) == (1146 if linked else 1139)
+        assert sum(rule.machine == "decomposer" for rule in rules) == (1147 if linked else 1144)
         assert sum(rule.machine == "synthesizer" for rule in rules) == 399
         assert catalog["machine_recipes"] == [rule.describe() for rule in rules]
         assert not (resources(left) & resources(right)), "Minechem releases share bytecode or named assets"
@@ -45,7 +45,9 @@ def check_minechem_artifacts(final: Path, release394: Path) -> list[CatalogEntry
         assert not any("Release394Checks" in name or "Synthesis394Checks" in name for name in right.namelist()), "Production .394 JAR contains test code"
         for jar, profile in ((left, FINAL), (right, RELEASE_394)):
             assert not any("MatterChecks" in name or "UraniumOreChecks" in name for name in jar.namelist())
-            assert set(minechem_matter.asset_paths(profile.namespace, profile == RELEASE_394).values()) <= set(jar.namelist())
+            expected_assets = minechem_matter.asset_paths(profile.namespace, profile == RELEASE_394) | minechem_crafting.asset_paths(profile.namespace)
+            assert set(expected_assets.values()) <= set(jar.namelist())
+            assert not any("MachineCraftingChecks" in name for name in jar.namelist())
             assert f"data/{profile.namespace}/mcmodup/chemical_fluids.json" in jar.namelist()
             automation = f"data/{profile.namespace}/mcmodup/fluid_automation.json"
             assert (automation in jar.namelist()) == (profile == RELEASE_394)
@@ -104,6 +106,9 @@ neoForge.runs.create('gameTestServer') {{
     research_rooms = {f"src/main/resources/data/{namespace}/structure/polytool_room.nbt": empty_test_structure(11)} if buffered or minechem_394 else {}
     terrain = {}
     if buffered:
+        ids = minechem_final_synthesis.chemical_ids(FINAL.namespace, minechem_final_synthesis.entries_from_catalog(catalog))
+        tests[f"src/main/java/mcmodup/test/{minechem_crafting.check_name(False)}.java"] = minechem_crafting.checks(
+            "mcmodup.test", namespace, FINAL.namespace, ids, prepaid=False, reactors=paired_final)
         tests["src/main/java/mcmodup/test/ChemistryGameplayChecksFinal.java"] = chemistry_gameplay_checks("mcmodup.test", namespace, False)
         tests["src/main/java/mcmodup/test/JournalCloneChecks.java"] = journal_clone_checks("mcmodup.test", namespace, FINAL.namespace)
         tests["src/main/java/mcmodup/test/SynthesisFinalChecks.java"] = minechem_final_synthesis.checks(
@@ -129,6 +134,9 @@ neoForge.runs.create('gameTestServer') {{
             "mcmodup.test", namespace, RELEASE_394.namespace, entries, True)
         with zipfile.ZipFile(minechem_394) as jar:
             paired_394 = PROVENANCE in jar.namelist()
+        ids = minechem_final_synthesis.chemical_ids(RELEASE_394.namespace, entries)
+        tests[f"src/main/java/mcmodup/test/{minechem_crafting.check_name(True)}.java"] = minechem_crafting.checks(
+            "mcmodup.test", namespace, RELEASE_394.namespace, ids, prepaid=True, reactors=paired_394)
         tests["src/main/java/mcmodup/test/MatterChecks394.java"] = minechem_matter.checks("mcmodup.test", namespace, RELEASE_394.namespace,
             minechem_final_synthesis.chemical_ids(RELEASE_394.namespace, entries), True, reactors=paired_394)
         tests["src/main/java/mcmodup/test/UraniumOreChecks394.java"] = minechem_ore.checks("mcmodup.test", namespace, RELEASE_394.namespace, True,

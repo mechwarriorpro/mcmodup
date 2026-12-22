@@ -36,16 +36,23 @@ def vanilla_ids() -> dict[str, str]:
 
 _NATIVE_394 = {"cPolytool:0": "polytool", "ctile.chemicalDecomposer:0": "decomposer",
                "ctile.chemicalSynthesizer:0": "synthesizer", "ctile.opticalMicroscope:0": "microscope",
-               "ctile.oreUranium:0": "uranium_ore", "ctile.leadChest:0": "leaded_chest"}
-_PAIRED_394 = {"citem.opticalMicroscopeLens:0": "concave_lens", "citem.opticalMicroscopeLens:1": "convex_lens",
-                "citem.opticalMicroscopeLens:2": "microscope_lens", "citem.opticalMicroscopeLens:3": "projector_lens",
-                "ctile.blueprintProjector:0": "blueprint_projector", "cminechem.FusionWall:0": "reactor_casing",
-                "cminechem.TungstenPlating:1": "reactor_coil"}
+               "ctile.oreUranium:0": "uranium_ore", "ctile.leadChest:0": "leaded_chest",
+               "citem.itemAtomicManipulator:0": "atomic_manipulator", "citem.opticalMicroscopeLens:0": "concave_lens",
+               "citem.opticalMicroscopeLens:1": "convex_lens", "citem.opticalMicroscopeLens:2": "microscope_lens",
+               "citem.opticalMicroscopeLens:3": "projector_lens"}
+_PAIRED_394 = {"ctile.blueprintProjector:0": "blueprint_projector", "cminechem.FusionWall:0": "reactor_casing",
+               "cminechem.TungstenPlating:1": "reactor_coil"}
 
 
-def item_id(key: str, namespace: str, ids: dict[str, str], paired: bool = False) -> str | None:
+def item_id(key: str, namespace: str, ids: dict[str, str], paired: bool = False, *, prepaid: bool = True) -> str | None:
     if re.fullmatch(r"[em]\d{1,3}", key):
         return chemical_id(key, ids)
+    if not prepaid:
+        # These are Minechem blocks in the pinned 1.6.4 registry, not 1.7.10 vanilla items.
+        if key == "v409:0":
+            return f"{namespace}:microscope"
+        if key == "v414:0":
+            return f"{namespace}:reactor_casing" if paired else None
     if key.startswith("v"):
         item = vanilla_ids().get(key)
         if item is None:
@@ -142,7 +149,7 @@ def release(namespace: str, ids: dict[str, str], *, prepaid: bool, paired: bool 
     # Retain the measured emission order of existing .394 machine-level replays.
     if ordered:
         for key, original in nodes.copy().items():
-            target = item_id(key, namespace, ids, paired) if key[0] != "f" else None
+            target = item_id(key, namespace, ids, paired, prepaid=prepaid) if key[0] != "f" else None
             parts = ordered.get(target) if target else None
             if parts is not None and not original.refs and not original.choices:
                 if sorted(parts) != sorted(original.parts):
@@ -180,7 +187,7 @@ def release(namespace: str, ids: dict[str, str], *, prepaid: bool, paired: bool 
                 id_ = f"minecraft:{name}"
             millibuckets = int(volume)
         else:
-            id_, millibuckets = item_id(key, namespace, ids, paired), 0
+            id_, millibuckets = item_id(key, namespace, ids, paired, prepaid=prepaid), 0
         if not id_ or not maximum:
             continue
         if (id_, bool(millibuckets)) in seen:

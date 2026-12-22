@@ -14,7 +14,7 @@ import zipfile
 
 from . import JAVA_VERSION, MINECRAFT_VERSION, NEOFORGE_VERSION
 from .api import ClassLocation
-from . import minechem_final_synthesis, minechem_matter, minechem_polytool
+from . import minechem_crafting, minechem_final_synthesis, minechem_matter, minechem_polytool
 from .assets import PNG_SIGNATURE
 from .audit import ModMetadata
 from .catalogs import RELEASE_394_PROFILE, CatalogEntry, Profile, recover_catalog
@@ -88,6 +88,7 @@ def _java(package: str, namespace: str, entries: list[CatalogEntry], mode: Decom
         definitions.append("        entries.addAll(ShieldedStorage.register(bus, items));")
         definitions.append("        UraniumOreFeature.register(bus, mod);")
         definitions.append("        entries.addAll(ChemistryFluids.register(bus, items));")
+        definitions.extend(f'        entries.add(items.registerSimpleItem("{path}"));' for path in minechem_crafting.PARTS)
         if mode == DecomposerMode.RELEASE_394:
             definitions.append("        PowerConfig394.register(mod);")
             definitions.append("        FluidDispensing.register(bus);")
@@ -193,8 +194,8 @@ def _project_files(profile: Profile, entries: list[CatalogEntry], textures: dict
     namespace = profile.namespace
     package = f"mcmodup.generated.{namespace}"
     mode = _decomposer_mode(profile, digest)
-    version = project_version or {DecomposerMode.FINAL: "1.3.12-partial", DecomposerMode.BATCH: "1.2.0-partial",
-                                  DecomposerMode.RELEASE_394: "1.3.15-partial"}.get(mode, "1.0.0-partial")
+    version = project_version or {DecomposerMode.FINAL: "1.3.13-partial", DecomposerMode.BATCH: "1.2.0-partial",
+                                  DecomposerMode.RELEASE_394: "1.3.16-partial"}.get(mode, "1.0.0-partial")
     machine_rules = machine_recipes(namespace, entries, mode=mode, linked=linked_decomposer) if mode else []
     if mode:
         recipe_files, extra_locales = machine_project(namespace, package, entries, machine_rules, mode=mode,
@@ -234,7 +235,7 @@ def _project_files(profile: Profile, entries: list[CatalogEntry], textures: dict
                      " FINAL registers its non-placeable fluids in a volatile, fill-only collector.")
         not_ported = ("Unmapped materials, optional third-party fluids, exact fluid rendering and legacy displacement rules, legacy radiation hooks, "
                       "legacy power or add-on integrations, and old saves. Some materials, recipes and effect interactions "
-                      "use native substitutions. Other machines and the original lens chain require a paired or expanded build. "
+                      "use native substitutions. Reactors and the Blueprint Projector require a linked build. "
                       + minechem_polytool.LIMIT)
     elif mode == DecomposerMode.BATCH:
         not_ported = "Journal cloning requires the exact FINAL release. The generic profile does not include chemical effects. " + not_ported
@@ -371,6 +372,7 @@ def convert_catalog(pack: ModPack, mod: PackMod, profile: Profile, output: Path,
         mode = _decomposer_mode(profile, digest)
         if mode in (DecomposerMode.FINAL, DecomposerMode.RELEASE_394):
             mapping = minechem_polytool.asset_paths(profile.namespace) | minechem_matter.asset_paths(profile.namespace, mode == DecomposerMode.RELEASE_394)
+            mapping.update(minechem_crafting.asset_paths(profile.namespace))
             if mode == DecomposerMode.FINAL:
                 mapping.update(minechem_final_synthesis.asset_paths(profile.namespace))
             with open_input(mod.path) as source:

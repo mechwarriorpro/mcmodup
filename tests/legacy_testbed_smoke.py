@@ -37,7 +37,7 @@ def _run_case(root: Path, task: str, expected: int) -> None:
 
 
 def staged(root: Path, jar: Path) -> tuple[int, int]:
-    from mcmodup import (atomic_thermometer, geostrata_rocks, icbm_plate, minechem_final_synthesis, minechem_materials,
+    from mcmodup import (atomic_thermometer, geostrata_rocks, icbm_plate, minechem_crafting, minechem_final_synthesis, minechem_materials,
                         minechem_matter, minechem_ore, minechem_pair, minechem_polytool, minechem_reactors)
 
     with ZipFile(jar) as archive:
@@ -94,6 +94,8 @@ neoForge.runs.create('gameTestServer') {{
     for prepaid, rows, profile in ((False, entries, minechem_pair.FINAL), (True, entries394, minechem_pair.RELEASE_394)):
         suffix = "394" if prepaid else "Final"
         ids = minechem_final_synthesis.chemical_ids(profile.namespace, rows)
+        files[f"{source}/{minechem_crafting.check_name(prepaid)}.java"] = minechem_crafting.checks(
+            package, CHECK, profile.namespace, ids, prepaid=prepaid, reactors=True)
         files[f"{source}/MatterChecks{suffix}.java"] = minechem_matter.checks(package, CHECK, profile.namespace, ids, prepaid)
         files[f"{source}/{minechem_ore.check_name(prepaid)}.java"] = minechem_ore.checks(package, CHECK, profile.namespace, prepaid, ids)
     for room, size in {"rock_room": 3, "vein_room": 19, "crystal_room": 9, "water_room": 5, "synthesis_room": 5, "journal_room": 5, "fluid_room": 15, "empty": 5, "test_room": 5, "polytool_room": 11, "turbine_room": 5, "platform_room": 5, "accel_room": 15, "launch_room": 17, "reactor_room": 29}.items():

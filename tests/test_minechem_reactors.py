@@ -29,7 +29,7 @@ class MinechemReactorProjectTests(unittest.TestCase):
             with patch.object(reactors, "BLUEPRINT_TRACE", trace), self.assertRaises(InputError):
                 reactors._blueprint_replacements()
 
-    def test_only_paired_394_recipes_change_legacy_glass_and_paper(self):
+    def test_project_uses_namespaced_assets_and_retains_shared_tags(self):
         entries = [CatalogEntry(f"element_{number}", f"Element {number}", "unused", (), {"atomic_number": number})
                    for number in range(1, 114)]
         for rf, namespace in ((False, "minechem_chemistry"), (True, "minechem_chemistry_394")):
@@ -40,19 +40,6 @@ class MinechemReactorProjectTests(unittest.TestCase):
                 tag = resource + "data/minecraft/tags/block/mineable/pickaxe.json"
                 files = {lang: '{"existing.key":"Retained"}', tag: '{"replace":false,"values":["minecraft:ice"]}'}
                 reactors.add_project(files, namespace, "test.minechem", entries, release_394=rf)
-                recipe = lambda name: json.loads(files[f"{resource}data/{namespace}/recipe/{name}.json"])
-                base = recipe("fission_blueprint")
-                self.assertEqual(base["ingredients"][0]["item"], "minecraft:paper")
-                self.assertEqual(recipe("reactor_casing")["result"]["count"], 16)
-                self.assertEqual(recipe("microscope")["key"]["L"]["item"], f"{namespace}:microscope_lens")
-                if rf:
-                    alternate = recipe("fission_blueprint_paired")
-                    self.assertEqual(alternate["ingredients"][0]["item"], "minecraft:map")
-                    self.assertEqual(base["neoforge:conditions"][0]["value"], alternate["neoforge:conditions"][0])
-                    self.assertEqual(recipe("convex_lens_paired")["key"]["G"]["item"], "minecraft:glass_pane")
-                else:
-                    self.assertNotIn("neoforge:conditions", base)
-                    self.assertFalse(any("_paired.json" in name for name in files))
                 self.assertFalse(any(name.endswith((".png", ".ogg")) for name in files))
                 self.assertTrue(all(f"assets/{namespace}/" in mapped for mapped in reactors.asset_paths(namespace, rf).values()))
                 self.assertEqual(json.loads(files[lang])["existing.key"], "Retained")

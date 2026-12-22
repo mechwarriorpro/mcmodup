@@ -20,7 +20,7 @@ LIMITS = (
     "Unmapped recipes, exact fluid rendering, legacy displacement, third-party fluids, full radiation parity, other machines, legacy integrations and saves are incomplete.",
     "Native chemistry uses reviewed flattened materials, saved treatment components and NeoForge effect hooks. Rates, power and tank behavior are release-local; stochastic products are not guaranteed.",
     "Reactor projector, menus and electrical proxies are native adapters. Original projector model animation, GUI tabs and cross-mod integration are not verified.",
-    "When both releases are loaded, .394 uses a blank map and glass panes for otherwise identical blueprint and lens recipes. Native cores refuse occupied manager positions; outputs and durability use native limits.",
+    "When both releases are loaded, .394 has alternate inputs for otherwise identical recipes. Native cores refuse occupied manager positions; outputs and durability use native limits.",
 )
 
 
@@ -31,10 +31,7 @@ def asset_paths(namespace: str, release_394: bool) -> dict[str, str]:
         ("blockBlueprintProjector", "blueprint_projector"), ("fusion1", "reactor_casing"), ("fusion2", "reactor_coil"),
         ("default", "reactor_core"), ("blueprint1", "ghost_casing"), ("blueprint2", "ghost_coil"),
     )}
-    pairs.update({f"textures/items/{old}.png": f"textures/item/{new}.png" for old, new in (
-        ("Blueprint", "reactor_blueprint"), ("lens1", "concave_lens"), ("lens2", "convex_lens"),
-        ("lens3", "microscope_lens"), ("lens4", "projector_lens"),
-    )})
+    pairs["textures/items/Blueprint.png"] = "textures/item/reactor_blueprint.png"
     pairs.update({f"textures/gui/{old}.png": f"textures/gui/reactor_{new}.png" for old, new in (
         ("ProjectorGUI", "projector"), ("FissionGUI", "fission"), ("FusionChamberGUI", "fusion"),
     )})
@@ -118,8 +115,7 @@ def add_project(files: dict[str, str | bytes], namespace: str, package: str, ent
     tag["values"].extend(f"{namespace}:{key}" for key in blocks if not key.startswith("ghost_"))
     put(pickaxe, tag)
 
-    items = {"fusion_blueprint": "Fusion Blueprint", "fission_blueprint": "Fission Blueprint", "concave_lens": "Concave Lens",
-             "convex_lens": "Convex Lens", "microscope_lens": "Microscope Lens", "projector_lens": "Projector Lens"}
+    items = {"fusion_blueprint": "Fusion Blueprint", "fission_blueprint": "Fission Blueprint"}
     if not release_394:
         items["fusion_star"] = "Fusion Star"
     for key, name in items.items():
@@ -134,35 +130,3 @@ def add_project(files: dict[str, str | bytes], namespace: str, package: str, ent
     put(lang, strings)
     put(f"{assets}/sounds.json", {"projector": {"sounds": [f"{namespace}:projector"]}})
     files[f"{data}/mcmodup/reactor-blueprints.txt"] = BLUEPRINT_TRACE.read_bytes()
-
-    def recipe(key: str, content: dict, *, count: int = 1, filename: str | None = None, condition: dict | None = None) -> None:
-        put(f"{data}/recipe/{filename or key}.json", content | {"category": "misc", "result": {"id": f"{namespace}:{key}", "count": count}} |
-            ({"neoforge:conditions": [condition]} if condition else {}))
-
-    def shaped(key: str, pattern: list[str], bindings: dict[str, str], **options) -> None:
-        recipe(key, {"type": "minecraft:crafting_shaped", "pattern": pattern,
-                     "key": {symbol: {"item": item} for symbol, item in bindings.items()}}, **options)
-
-    def shapeless(key: str, ingredients: list[str], **options) -> None:
-        recipe(key, {"type": "minecraft:crafting_shapeless", "ingredients": [{"item": item} for item in ingredients]}, **options)
-
-    final_loaded = {"type": "neoforge:mod_loaded", "modid": "minechem_chemistry"}
-    legacy_recipe = {"type": "neoforge:not", "value": final_loaded} if release_394 else None
-    for name, shape in (("concave_lens", ["G G", "GGG", "G G"]), ("convex_lens", [" G ", "GGG", " G "])):
-        shaped(name, shape, {"G": "minecraft:glass"}, condition=legacy_recipe)
-        if release_394:
-            shaped(name, shape, {"G": "minecraft:glass_pane"}, filename=f"{name}_paired", condition=final_loaded)
-    for name, gem in (("fusion_blueprint", "minecraft:diamond_block"), ("fission_blueprint", "minecraft:diamond")):
-        shapeless(name, ["minecraft:paper", gem], condition=legacy_recipe)
-        if release_394:
-            shapeless(name, ["minecraft:map", gem], filename=f"{name}_paired", condition=final_loaded)
-    concave, convex = f"{namespace}:concave_lens", f"{namespace}:convex_lens"
-    shaped("microscope_lens", ["A", "B", "A"], {"A": convex, "B": concave})
-    shaped("projector_lens", ["ABA"], {"A": concave, "B": convex})
-    iron = "minecraft:iron_ingot"
-    shaped("blueprint_projector", [" I ", "GPL", " I "], {"I": iron, "G": "minecraft:redstone_lamp", "P": "minecraft:glass_pane",
-                                                          "L": f"{namespace}:projector_lens"})
-    shaped("reactor_casing", ["ILI", "ILI", "ILI"], {"I": iron, "L": f"{namespace}:element_pb"}, count=16)
-    shaped("reactor_coil", ["IWI", "IBI", "IWI"], {"I": iron, "W": f"{namespace}:element_w", "B": f"{namespace}:element_be"}, count=16)
-    # Restore the actual microscope progression for the linked releases only.
-    shaped("microscope", [" LI", " PI", "III"], {"L": f"{namespace}:microscope_lens", "P": "minecraft:glass_pane", "I": iron})

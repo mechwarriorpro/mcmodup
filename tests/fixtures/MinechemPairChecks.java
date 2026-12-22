@@ -3,10 +3,8 @@ package mcmodup.test;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.CraftingInput;
@@ -39,18 +37,15 @@ public final class MinechemPairChecks {
             var handler = test.getLevel().getCapability(Capabilities.ItemHandler.BLOCK, right.entity().getBlockPos(), side);
             test.assertTrue(handler == (side == Direction.UP ? right.input() : right.output()), "Wrong .394 sided inventory at " + side);
         }
-        var copper = new ItemStack(Items.COPPER_INGOT);
+        var metal = new ItemStack(Items.IRON_INGOT);
         var redstone = new ItemStack(Items.REDSTONE);
-        var piston = new ItemStack(Items.PISTON);
+        var manipulator = stack(test, RELEASE_394, "atomic_manipulator");
         var diamond = new ItemStack(Items.DIAMOND);
-        check(test, CraftingInput.of(3, 3, List.of(copper, copper, copper, copper, piston, copper, copper, redstone, copper)),
+        check(test, CraftingInput.of(3, 3, List.of(metal, metal, metal, metal, manipulator, metal, metal, redstone, metal)),
                 RELEASE_394, "decomposer");
-        check(test, CraftingInput.of(3, 3, List.of(copper, redstone, copper, copper, piston, copper, copper, diamond, copper)),
+        check(test, CraftingInput.of(3, 3, List.of(metal, redstone, metal, metal, manipulator, metal, metal, diamond, metal)),
                 RELEASE_394, "synthesizer");
-        var lensId = ResourceLocation.fromNamespaceAndPath(RELEASE_394, "microscope_lens");
-        boolean linked = BuiltInRegistries.ITEM.containsKey(lensId);
-        var metal = new ItemStack(linked ? Items.IRON_INGOT : Items.COPPER_INGOT);
-        var lens = new ItemStack(linked ? BuiltInRegistries.ITEM.get(lensId) : Items.SPYGLASS);
+        var lens = stack(test, RELEASE_394, "microscope_lens");
         check(test, CraftingInput.of(3, 3, List.of(ItemStack.EMPTY, lens, metal,
                 ItemStack.EMPTY, new ItemStack(Items.GLASS_PANE), metal, metal, metal, metal)), RELEASE_394, "microscope");
         check(test, CraftingInput.of(2, 1, List.of(new ItemStack(Items.BOOK), new ItemStack(Items.GLASS_PANE))), RELEASE_394, "chemist_journal");
