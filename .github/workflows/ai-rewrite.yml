@@ -1,0 +1,56 @@
+name: Verify the AI rewrite pipeline
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/ai-rewrite.yml'
+      - 'mcmodup/rewrite*.py'
+      - 'mcmodup/decompile.py'
+      - 'mcmodup/__main__.py'
+      - 'mcmodup/native_pack.py'
+      - 'tests/ai_rewrite_smoke.py'
+      - 'tests/test_rewrite.py'
+      - 'tests/fixtures/*Rewrite*.java'
+
+permissions:
+  contents: read
+
+jobs:
+  rewrite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: .:tests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            21
+      - name: Check rewrite policy and protocol
+        run: python -m unittest discover -s tests -p test_rewrite.py -v
+      - name: Install the exact test toolchain
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/ai-rewrite"
+          mkdir "$root"
+          cd "$root"
+          pin() {
+            curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+              --retry 2 --max-time 100 --max-filesize 16000000 --output "$1" "$2"
+            printf '%s  %s\n' "$4" "$1" | "$3" --check
+          }
+          pin vineflower.jar https://github.com/Vineflower/vineflower/releases/download/1.12.0/vineflower-1.12.0.jar sha256sum 1dfcfe974395734fa467ce620661c7623d05ba83670de0529b1fbd63ff548b9d
+          pin forge.jar https://maven.minecraftforge.net/net/minecraftforge/forge/1.7.10-10.13.4.1614-1.7.10/forge-1.7.10-10.13.4.1614-1.7.10-universal.jar sha1sum 25fd97f72beca728112256938e03e8105b1b78cc
+          pin installer.jar https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.267/neoforge-21.1.267-installer.jar sha256sum 25bbe66e82205abeccdfd23bdac61e6a8e9ff1333885f3c9f31d392a5ec97e60
+          java -jar installer.jar --installServer target > install.log 2>&1 || { tail -60 install.log; exit 1; }
+      - name: Decompile, repair a native build, and compare the live registries
+        run: python -m ai_rewrite_smoke "$RUNNER_TEMP/ai-rewrite"

@@ -1,6 +1,16 @@
 # mcmodup
 
-Prepare standalone **Minecraft 1.21.1 / NeoForge** modpack updates from installed files. Analyze legacy Forge mods, stage compatible native builds, or compile standalone ports from reviewed source recipes. This is not a general-purpose converter for arbitrary binaries.
+Prepare standalone **Minecraft 1.21.1 / NeoForge** modpack updates from installed files. Analyze legacy Forge mods, stage compatible native builds, compile reviewed source ports, or ask a configured AI model to write a native rewrite from the original archive. Full parity is not automatic.
+
+## Rewrite an original mod with AI
+
+```sh
+python -m mcmodup rewrite-mod Original.jar --source-version 1.7.10 \
+  --vineflower /tools/vineflower.jar --api-base http://127.0.0.1:11434/v1 \
+  --model YOUR_MODEL --allow-unverified-preview -o ports/ai-rewrite
+```
+
+The updater reads the original code, asks the model to implement its features in native NeoForge Java, copies the original assets, and retries failed builds with compiler feedback. Pass `--oracle` to compare independently measured behavior on the original and candidate; a measured mismatch blocks staging. No per-mod source recipe or matching bytecode is required. See the [AI rewrite guide](docs/ai-rewrites.md) for setup, privacy, comparison, and current limits.
 
 ## Build the one-JAR legacy testbed
 

@@ -1,0 +1,53 @@
+# Let the updater write a native port
+
+`mcmodup rewrite-mod` is the model-backed backend for original Forge archives. It targets **Minecraft 1.21.1 / NeoForge 21.1.267**. It does not look up a replacement mod, use a hand-written per-mod port recipe, or require that the old Java or bytecode survive. It asks the model to reproduce the original features with modern APIs and keeps the original assets separate from generated code.
+
+## Run it
+
+Use Python 3.11+, JDK 21, a trusted local Vineflower release JAR and a model served by an OpenAI-compatible `/chat/completions` endpoint. The generated project uses the pinned Gradle wrapper and downloads the normal NeoForge build dependencies. For example, with a **locally running** model server:
+
+```sh
+python -m mcmodup rewrite-mod Original.jar \
+  --source-version 1.7.10 --vineflower /tools/vineflower.jar \
+  --api-base http://127.0.0.1:11434/v1 --model YOUR_MODEL \
+  --allow-unverified-preview -o ./rewrite-result
+```
+
+Replace `YOUR_MODEL` with an installed model name. The updater sends decompiled code, asset names/hashes, simple translations, and, if used, behavioral observations to the endpoint you specify. Use a local endpoint for private code, or send code only to a provider you are authorized to use. HTTPS endpoints can use an API key selected by `--api-key-env VARIABLE`; don't put a key in the URL or command line. No credentials are written into the project or given to Gradle or the observation runner.
+
+- `rewrite-mod OLD_PACK --mod mods/1.7.10/Original.jar …` selects one exact archive from a pack. The supported source profiles are 1.5.2, 1.6.4, and 1.7.10. A `--source-version` choice cannot override a conflicting exact declaration.
+- Supply `--mcp EXACT_CONFIG --specialsource /tools/SpecialSource.jar` to recover that release's MCP names before inference. Otherwise the model sees the names Vineflower recovered from the original bytecode, which may be SRG or obfuscated.
+- Use `--mod-id` to give two different releases separate namespaces when rewriting them individually. This does **not** resolve their interactions in a combined pack. If the archive doesn't establish one valid ID, supply an explicit native ID; the tool still scans the entire selected archive.
+- `--attempts` bounds fresh generation/build attempts (default 3). `--context-chars` controls the JSON request budget rather than the provider's token limit. For larger archives the analysis is batched and the model can request exact source chunks by ID. If the feature inventory or model response cannot fit, the command stops or reports the blocker; it doesn't silently discard source classes.
+
+The result directory contains `rewrite-report.json`, the last schema-valid `project/` for review, and, only if the gates pass, `mods/<id>-1.0.0-ai-preview.jar`. The JAR is native and should go in `mods/` on the pinned NeoForge target, but review generated Java before installing it. The updater itself does not launch it unless you explicitly supply a trusted observation runner. Both the JAR and its report mark it as a preview; compiling successfully does not imply that any gameplay has been checked.
+
+## What the tool does
+
+1. **Read the original**: fingerprint the archive, inventory its JVM classes, and decompile a class-only copy without loading or compiling the old mod. Stop on an incomplete class scan.
+2. **Inventory features**: ask the model to inspect every source chunk and cite the source chunks for the features it found. The inventory is frozen before code generation. Model coverage is a claim, not test evidence.
+3. **Generate and build**: ask for Java and JSON resources in the native namespace. MCModUp supplies the Gradle build and loader metadata; the model cannot provide shell commands, build scripts, loader hooks or embedded JARs. Each build starts in a clean workspace with annotation processing disabled. Native compilation errors or measured behavior differences are passed back for another implementation attempt.
+4. **Keep original assets**: copy textures, sounds and other recognized resources from the original, not the model. Relocate paths and convert simple `.lang` entries losslessly to JSON while retaining the original `.lang` bytes. The report records each original hash, retained path and runtime path/hash. Unmappable art is kept as reference bytes and reported as a gap, not replaced. Asset byte checks alone don't establish that the art renders or is used correctly.
+5. **Compare**: if you supply an independent observer, freeze its exact-original observations and compare each candidate against them. Missing, changed and unexpected observations block the JAR even with preview opt-in. Without preview opt-in, missing feature evidence, declared differences and unmapped assets also block it. The tool does not set `parity_verified: true`: tests only establish the cases they actually cover.
+
+## Independent original vs. target checks
+
+For comparison, use `--oracle /path/to/trusted-observer`. With no oracle, the command requires `--allow-unverified-preview`. The observer is an executable you trust; it must run the supplied JAR in a **disposable, isolated instance**. Both legacy originals and generated Java are untrusted. Don't use an everyday game instance, mount credentials or existing saves, or run the observer with elevated permissions.
+
+MCModUp invokes the observer with three arguments: `original|target`, the absolute JAR path, and the corresponding Minecraft version. It uses a fresh working directory. The executable installs that JAR with any required reference dependencies, launches the appropriate runtime, runs the same independent scenarios, and emits only JSON to stdout. Put diagnostic logs on stderr. Example target observation:
+
+```json
+{
+  "schema_version": 1,
+  "jar_sha256": "<SHA-256 of the JAR passed to the observer>",
+  "environment": {"minecraft": "1.21.1", "loader": "neoforge", "loader_version": "21.1.267"},
+  "observations": {
+    "catalyst.max_stack": {"side": "server", "value": 16},
+    "catalyst.item_render": {"side": "client", "value": {"visible": true, "frames": 1}}
+  }
+}
+```
+
+The original reports `"loader": "forge"` and its exact Forge version. Use stable, semantic values: e.g. input accepted/rejected, output amount, side effects, and saved state after reload. Don't emit timestamps or raw runtime IDs that change between versions. The executable must use the same case IDs/sides on both sides. It runs the original once, before any model request, and independently runs each candidate after compilation. The model cannot change the observer or the expected values; it can only change the candidate. One baked model, one successful boot, or one registry query cannot verify a large mod.
+
+This backend currently rewrites **one selected original at a time** with a stock NeoForge build classpath. It doesn't automatically port third-party providers, discover or implement all necessary runtime probes, migrate legacy saves, or validate a multi-mod build. The tests include a scripted endpoint for repeatable protocol checks; that is not evidence that a live model can fully port either of the Minechem releases or the mixed pack. Existing deterministic preview commands remain available and are separate from this backend.

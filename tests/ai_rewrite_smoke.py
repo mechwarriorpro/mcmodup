@@ -1,0 +1,185 @@
+"""Integration of real decompilation, compiler feedback, preserved assets, and two real loaders.
+
+The HTTP model is scripted for deterministic CI. Neither the model reply nor the
+registry probes are part of the updater, and the probe mods never ship in the JAR.
+"""
+
+import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+from threading import Thread
+from zipfile import ZipFile
+
+from mcmodup.audit import ModMetadata
+from mcmodup.native_pack import _native
+from mcmodup.port import _metadata
+from mcmodup.rewrite import PROVENANCE
+from mcmodup.runtime import discover, file_digest, instance_runtime
+from legacy_recipe_fixture import legacy_command, prepare, run_server
+from recipe_conversion_smoke import FIXTURES, compile_probe, notice
+
+
+MOD = "ai_rewrite_fixture"
+ENTRY = f"mcmodup/generated/{MOD}/PortedMod.java"
+ART = f"assets/{MOD}/textures/items/marker.png"
+MODERN_ART = f"assets/{MOD}/textures/item/marker.png"
+LOCALE = f"assets/{MOD}/lang/en_US.lang"
+PIXEL = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+sYi0AAAAASUVORK5CYII=")
+
+
+def oracle(root: Path, stage: str, artifact: Path, version: str) -> None:
+    before = file_digest(artifact)
+    scratch = Path.cwd()
+    server = scratch / "instance"
+    legacy = stage == "original"
+    if legacy:
+        source = scratch / "source"
+        (source / "mods").mkdir(parents=True)
+        (source / "bin").mkdir()
+        shutil.copyfile(artifact, source / "mods" / artifact.name)
+        shutil.copyfile(root / "forge.jar", source / "bin/modpack.jar")
+        forge = prepare(server, source, "1.7.10")
+        probe = compile_probe(FIXTURES / "LegacyRewriteRegistryProbe.java", scratch / "probe", [forge], legacy=True)
+        loader, release, launch = "forge", "10.13.4.1614", legacy_command("1.7.10", [])
+    else:
+        shutil.copytree(root / "target", server)
+        (server / "mods").mkdir(exist_ok=True)
+        shutil.copyfile(artifact, server / "mods" / artifact.name)
+        platform = discover(server)
+        assert platform.neoforge == "21.1.267", platform.report()
+        runtime = instance_runtime(server, platform).report()
+        paths = [server / row["file"] for row in runtime["files"] if row["file"].endswith(".jar")]
+        paths.sort(key=lambda path: (not path.name.endswith("-server.jar"), path.name))
+        probe = compile_probe(FIXTURES / "ModernRewriteRegistryProbe.java", scratch / "probe", paths, legacy=False,
+                              metadata=_metadata(ModMetadata(""), "mcmodup_rewrite_check", "Rewrite comparison probe", "1.0.0", "Unlicense"))
+        loader, release, launch = "neoforge", "21.1.267", shlex.split(runtime["launch"]["unix"])
+    shutil.copyfile(probe, server / "mods" / ("probe-" + probe.name))
+    observed = run_server(server, launch, legacy=legacy, success_marker="MCMODUP_REWRITE_OBS", failure_marker="MCMODUP_REWRITE_FAIL")
+    limit, missing = observed.split()
+    assert missing in ("true", "false") and file_digest(artifact) == before
+    print(json.dumps({"schema_version": 1, "jar_sha256": before,
+        "environment": {"minecraft": version, "loader": loader, "loader_version": release},
+        "observations": {"marker.stack_limit": {"side": "server", "value": int(limit)},
+                         "negative.unregistered": {"side": "server", "value": missing == "true"}}}))
+
+
+def check(root: Path) -> None:
+    assert file_digest(root / "forge.jar", "sha1") == "25fd97f72beca728112256938e03e8105b1b78cc"
+    original = compile_probe(FIXTURES / "LegacyRewriteContent.java", root / "original-build", [root / "forge.jar"], legacy=True)
+    with ZipFile(original, "a") as source:
+        source.writestr(ART, PIXEL)
+        source.writestr(LOCALE, "item.archiveMarker.name=Archive Marker\n")
+    checksum = file_digest(original)
+    runner = root / "oracle"
+    repo = Path(__file__).resolve().parents[1]
+    runner.write_text(f"""#!{sys.executable}
+import sys
+import os
+from pathlib import Path
+sys.path[:0] = [{str(repo)!r}, {str(repo / 'tests')!r}]
+os.environ['JAVA_HOME_8_X64'] = {os.environ['JAVA_HOME_8_X64']!r}
+from ai_rewrite_smoke import oracle
+oracle(Path({str(root)!r}), sys.argv[1], Path(sys.argv[2]), sys.argv[3])
+""", encoding="utf-8")
+    runner.chmod(0o700)
+    requests, errors = [], []
+
+    class Chat(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            try:
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                data = json.loads(request["messages"][1]["content"])
+                requests.append(data)
+                assert self.path == "/v1/chat/completions" and data["original_sha256"] == checksum
+                if len(requests) == 1:
+                    assert "func_77625_d" in json.dumps(data["original_code"]) and "17" in json.dumps(data["original_code"])
+                    sources = list(data["original_code"])
+                    response = {"reviewed": sources, "summary": "Forge pre-init registers an item named marker; max stack 17.",
+                                "features": [{"id": "registry", "side": "server", "behavior": "Observe registration and stack limit 17.",
+                                              "sources": sources}]}
+                else:
+                    assert data["baseline_cases"]["marker.stack_limit"]["value"] == 17
+                    broken = len(requests) == 2
+                    if not broken:
+                        assert "unknownCompilerSymbol" in data["feedback"], data["feedback"]
+                    response = {"java": {ENTRY: """package mcmodup.generated.ai_rewrite_fixture;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.registries.DeferredRegister;
+import net.minecraft.world.item.Item;
+@Mod("ai_rewrite_fixture")
+public final class PortedMod {
+    public PortedMod(IEventBus bus) {
+        var items = DeferredRegister.createItems("ai_rewrite_fixture");
+        items.registerSimpleItem("marker", new Item.Properties().stacksTo(STACK_SIZE));
+        items.register(bus);
+    }
+}
+""".replace("STACK_SIZE", "unknownCompilerSymbol" if broken else "17")},
+                        "resources": {f"assets/{MOD}/models/item/marker.json": {"parent": "minecraft:item/generated",
+                            "textures": {"layer0": f"{MOD}:item/marker"}},
+                            f"assets/{MOD}/lang/en_us.json": {f"item.{MOD}.marker": "Archive Marker"}},
+                        "asset_targets": {}, "features": {"b1.registry": {"status": "implemented", "detail": "NeoForge item registry.",
+                            "cases": ["marker.stack_limit", "negative.unregistered"]}}}
+            except Exception as exc:
+                errors.append(str(exc))
+                self.send_error(500)
+                return
+            body = json.dumps({"choices": [{"message": {"content": json.dumps(response)}, "finish_reason": "stop"}]}).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+    output = root / "generated"
+    with ThreadingHTTPServer(("127.0.0.1", 0), Chat) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            result = subprocess.run([sys.executable, "-m", "mcmodup", "rewrite-mod", str(original),
+                "--vineflower", str(root / "vineflower.jar"), "--api-base", f"http://127.0.0.1:{server.server_port}/v1",
+                "--model", "scripted-ci", "--oracle", str(runner), "--attempts", "2", "--allow-unverified-preview",
+                "-o", str(output), "--json"], capture_output=True, text=True, timeout=1020)
+        finally:
+            server.shutdown()
+            thread.join()
+    evidence = result.stdout
+    if result.returncode:
+        try:
+            evidence = json.dumps(json.loads(evidence)["attempts"], indent=2)
+        except (ValueError, KeyError):
+            pass
+        raise AssertionError("\n".join(errors) + "\n" + result.stderr[-2000:] + "\n" + evidence[-4500:])
+    report = json.loads(evidence)
+    assert not errors and len(requests) == 3 and file_digest(original) == checksum, errors
+    assert report["classes_scanned"] == 1 and report["comparative_checks_matched"] and not report["parity_verified"], report
+    assert report["comparison"]["matched"] == ["marker.stack_limit", "negative.unregistered"], report
+    assert [row["compiled"] for row in report["attempts"]] == [False, True], report
+    artifact = output / report["artifact"]["path"]
+    assert file_digest(artifact) == report["artifact"]["sha256"]
+    native = _native(artifact, artifact.name, "21.1.267")
+    assert native and native.partial and not native.embedded
+    with ZipFile(artifact) as built:
+        assert built.read(MODERN_ART) == PIXEL
+        assert json.loads(built.read(f"assets/{MOD}/lang/en_us.json"))["item.archiveMarker.name"] == "Archive Marker"
+        assert json.loads(built.read(PROVENANCE))["original_sha256"] == checksum
+        assert not any(path.startswith("rewritefixture/") or "Probe.class" in path or path.endswith(".jar") for path in built.namelist())
+    notice("AI rewrite workflow verified with scripted inference", "Vineflower read the Forge original. A real javac failure was repaired through the model protocol. "
+           "Independent stock-server probes measured stack limit 17 and an unregistered control on both loaders; original PNG bytes survived. "
+           f"Candidate SHA-256 {file_digest(artifact)}. No live inference or client-parity claim.")
+
+
+if __name__ == "__main__":
+    try:
+        check(Path(sys.argv[1]).resolve())
+    except Exception as error:
+        notice("AI rewrite smoke failed", str(error)[-5000:])
+        raise

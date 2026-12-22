@@ -227,6 +227,26 @@ def decompile(pack: ModPack, mod: PackMod, options: DecompileOptions) -> Path:
     return output
 
 
+def decompile_original(pack: ModPack, mod: PackMod, options: DecompileOptions) -> Path:
+    """Collect Java references for *all* selected archive classes, without linking or running them."""
+    output = _output(pack, options)
+    tool = _verify_tool(options.tool, pack, "Vineflower", VINEFLOWER_ENTRYPOINT)
+    if options.selected_classes or mod.corrupt_classes or not mod.classes:
+        raise InputError("The rewrite needs every class of a readable original archive; partial decompilation is not enough.")
+    selected = {owner: ClassLocation(mod.path, member, owner) for owner, member in mod.classes.items()}
+    with tempfile.TemporaryDirectory(prefix="mcmodup-original-") as scratch:
+        work = Path(scratch)
+        classes = work / "classes"
+        staged = _stage(classes, selected, options.max_classes, kind="Mod")
+        sources, diagnostics = _vineflower(_java(options), tool, classes, staged, work, options.timeout)
+        missing = _missing_sources(staged, sources)
+        if missing:
+            raise InputError(f"Vineflower omitted {len(missing)} original classes, e.g. {missing[0]!r}; cannot assess parity.")
+        _write_references(output, sources, {"staged_class_count": len(staged), "source_files": sorted(sources),
+                                           "classes_without_matching_output": []}, {"decompiler.log": diagnostics})
+    return output
+
+
 def decompile_mod(pack: ModPack, mod: PackMod, mcp: McpConfig, remapper: Path, options: DecompileOptions,
                   plan: dict, checklist: str) -> Path:
     """Remap a class-only copy, then decompile the selected mod, not its providers."""

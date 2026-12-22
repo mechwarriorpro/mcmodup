@@ -133,6 +133,10 @@ In [the passing release smoke](https://github.com/mechwarriorpro/mcmodup/actions
 
 No input or staged JARs were published. These checks do not establish compatibility with Thaumcraft Reload or other forks, full gameplay or asset parity, graphical client behavior, or migration of an existing world.
 
+### Model-backed native rewrites
+
+Use [`rewrite-mod`](ai-rewrites.md) to ask a configured local or hosted model to implement a native port from the selected original's decompiled code. This is separate from `update-pack`'s recipe and bytecode relinking previews. It does not require a prewritten per-mod source recipe and does not count a compile or an asset copy as gameplay verification.
+
 ### Mixed original pack: Minechem, Voltz, Thaumcraft 4, GeoStrata, Mimicry and Random Things
 
 The [mixed-pack workflow](../.github/workflows/mixed-legacy-pack.yml) checks the exact original JARs against a clean NeoForge target **before** adding any native controls. It runs `update-pack --original-only` on each of the eight originals in isolation, on both Minechem releases together, and on all eight together, with and without recipe preview opt-in. Select `automatic_only` on workflow dispatch to run just these checks, without reviewed ports or native controls. The historical references are inspected without executing them or publishing mod binaries. In a separate opt-in run, Legacy Connector can serve as an oracle, not as an updater output. The selected filenames are:

@@ -24,6 +24,7 @@ from .native_resolution import Resolution, dependency_report, resolve
 from .pack import PackMod, _load
 from .private_libraries import PRIVATE_ROOT, PrivateLibrary, inspect as inspect_private_libraries
 from .recipe_conversion import PROVENANCE as RECIPE_PROVENANCE, RecipeConversion, analyze as analyze_recipes
+from .rewrite import PROVENANCE as AI_PROVENANCE
 from .runtime import ARCHIVE_EXTENSIONS, InstanceRuntime, Platform, discover, instance_runtime, local_files
 from .source_ports import BuildOptions, Dependency, MOD_ID, SHA256, SourcePort, build, load_ports, require_jdk
 from .source_ports import digest as _digest, safe_component as _safe_filename
@@ -104,7 +105,7 @@ def _native(path: Path, label: str, neoforge: str, installed: bool = False) -> N
         requirements = set()
         platform = {"minecraft": MINECRAFT_VERSION, "neoforge": neoforge}
         evidence = False
-        partial = bool({"META-INF/MCModUp-NOTICE.txt", RECIPE_PROVENANCE, METHOD_PROVENANCE, executable.PROVENANCE}.intersection(entries))
+        partial = bool({"META-INF/MCModUp-NOTICE.txt", RECIPE_PROVENANCE, METHOD_PROVENANCE, executable.PROVENANCE, AI_PROVENANCE}.intersection(entries))
         deps = data.get("dependencies", {})
         if not isinstance(deps, dict):
             raise InputError("Invalid NeoForge dependencies table")
