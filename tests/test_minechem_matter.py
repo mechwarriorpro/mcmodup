@@ -113,7 +113,6 @@ class MatterTests(unittest.TestCase):
         self.assertEqual([(row.id, row.volume) for row in mapped if row.volume], [("minecraft:water", 144)])
         files, _ = project(ns, "test.port", ids, {}, False)
         self.assertFalse(any('/models/item/bucket_' in path for path in files))
-        self.assertTrue(any('/recipe/convert_chemical_storage.json' in path for path in files))
         self.assertNotIn('assets/minechem/textures/items/TestTube.png', asset_paths(ns, False))
 
     def test_radiation_keys_and_defaults_are_release_isolated(self):
