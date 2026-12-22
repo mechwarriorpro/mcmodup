@@ -212,6 +212,8 @@ final class LegacyMinechemCombat {
         equip(7, 1, 4, 6);
         Object victim = target("monster.EntityZombie", .5, .5, true);
         living.getMethod("func_70606_j", float.class).invoke(victim, 1F);
+        // Replay a normal vanilla drop roll, not the optional rare iron ingot.
+        ((Random)living.getMethod("func_70681_au").invoke(victim)).setSeed(0L);
         hit(victim);
         Object area = bounds.invoke(null, x - 2., y - 2., z - 2., x + 3., y + 3., z + 3.);
         rows.put("kill_zombie", itemCounts((List<?>)entities.invoke(world, itemEntity, area), true));
