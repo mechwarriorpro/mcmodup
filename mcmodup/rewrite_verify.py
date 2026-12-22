@@ -1,5 +1,7 @@
 """Independent differential observations for an AI-generated candidate, not self-authored tests."""
 
+from collections import defaultdict
+from collections.abc import Sequence
 from contextlib import nullcontext
 import os
 from pathlib import Path
@@ -9,10 +11,10 @@ import tempfile
 
 from . import MINECRAFT_VERSION, NEOFORGE_VERSION
 from .decompile import _env
-from .inputs import InputError
+from .inputs import InputError, open_input
 from .rewrite_ai import FEATURE_ID, object_from_json
-from .rewrite_assets import encoded
-from .source_ports import digest
+from .rewrite_assets import MAX_ASSET, encoded, safe_path, sha
+from .source_ports import SHA256, digest
 
 
 TRACE_LIMIT = 1024 * 1024
@@ -59,9 +61,10 @@ def validate_trace(data: dict, stage: str, version: str, checksum: str) -> dict:
         raise InputError(f"{stage} runner did not report the requested Minecraft/loader version")
     if not isinstance(cases, dict) or not 1 <= len(cases) <= 2_000:
         raise InputError("An observation runner must measure 1–2000 named cases")
+    claimed_resources = {}
     for name, row in cases.items():
-        if (not FEATURE_ID.fullmatch(name) or not isinstance(row, dict) or row.keys() != {"side", "value"} or
-                row["side"] not in ("server", "client")):
+        if (not FEATURE_ID.fullmatch(name) or not isinstance(row, dict) or
+                row.keys() not in ({"side", "value"}, {"side", "value", "resources"}) or row["side"] not in ("server", "client")):
             raise InputError(f"Invalid observation {name!r}; specify side and one stable JSON value")
         try:
             valid = len(encoded(row["value"])) <= 32 * 1024
@@ -69,7 +72,27 @@ def validate_trace(data: dict, stage: str, version: str, checksum: str) -> dict:
             raise InputError(f"Invalid observation value for {name!r}") from exc
         if not valid:
             raise InputError(f"Observation value for {name!r} is too large")
+        paths = row.get("resources", {})
+        if (not isinstance(paths, dict) or len(paths) > 256 or
+                any(not safe_path(path) or not isinstance(hash_, str) or not SHA256.fullmatch(hash_) for path, hash_ in paths.items()) or
+                any(claimed_resources.get(path, hash_) != hash_ for path, hash_ in paths.items())):
+            raise InputError(f"Invalid or inconsistent resource hashes in observation {name!r}")
+        claimed_resources.update(paths)
     return data
+
+
+def check_resource_hashes(trace: dict, artifact: Path) -> None:
+    # The trusted observer establishes *use*. Here we only corroborate that
+    # the bytes it resolved came from a member of the exact tested archive.
+    paths = {path: hash_ for row in trace["observations"].values() for path, hash_ in row.get("resources", {}).items()}
+    if not paths:
+        return
+    with open_input(artifact) as archive:
+        if archive.warnings:
+            raise InputError("Cannot corroborate resource observations against an unsafe archive")
+        for path, hash_ in paths.items():
+            if path not in archive.files or sha(archive.read(path, MAX_ASSET)) != hash_:
+                raise InputError(f"Observed resource {path!r} did not match bytes in the tested archive")
 
 
 def observe(runner: Path, stage: str, artifact: Path, source_version: str, timeout: int) -> dict:
@@ -87,19 +110,34 @@ def observe(runner: Path, stage: str, artifact: Path, source_version: str, timeo
         trace = validate_trace(object_from_json(out.read_bytes()), stage, version, checksum)
     if digest(artifact) != checksum:
         raise InputError(f"{stage} runner modified its input JAR")
+    check_resource_hashes(trace, artifact)
     return trace
 
 
-def compare(baseline: dict, actual: dict) -> dict:
+def compare(baseline: dict, actual: dict, assets: Sequence[dict] = ()) -> dict:
     source, target = baseline["observations"], actual["observations"]
     missing, unexpected = sorted(source.keys() - target.keys()), sorted(target.keys() - source.keys())
-    matched, changed = [], []
+    matched, changed, resource_changes = [], [], []
+    asset_matches = defaultdict(list)
+    originals = {row["original"]: row for row in assets if row["mode"] != "notice"}
     for key in sorted(source.keys() & target.keys()):
+        old, new = source[key], target[key]
+        old_resources = old.get("resources", {})
+        expected = {}
+        for path, hash_ in old_resources.items():
+            asset = originals.get(path)
+            if asset and asset["runtime_path"] and asset["sha256"] == hash_:
+                expected[asset["runtime_path"]] = asset["runtime_sha256"]
+        resources_equal = len(expected) == len(old_resources) and expected == new.get("resources", {})
         # Python equates True and 1; JSON observations must not.
-        if encoded(source[key]) == encoded(target[key]):
+        if resources_equal and old["side"] == new["side"] and encoded(old["value"]) == encoded(new["value"]):
             matched.append(key)
+            for path in old_resources:
+                asset_matches[path].append(key)
         else:
             changed.append(key)
+            if not resources_equal:
+                resource_changes.append(key)
     return {"matched": matched, "missing": missing, "unexpected": unexpected, "changed": changed,
-            "equal": not (missing or unexpected or changed),
-            "matched_sides": sorted({source[id_]["side"] for id_ in matched})}
+            "equal": not (missing or unexpected or changed), "resource_changes": resource_changes,
+            "matched_assets": dict(sorted(asset_matches.items())), "matched_sides": sorted({source[id_]["side"] for id_ in matched})}

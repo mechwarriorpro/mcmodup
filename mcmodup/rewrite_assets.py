@@ -86,8 +86,10 @@ class Assets:
             if path is not None and (not resource_path(path, self.mod_id) or PurePosixPath(path).suffix in INACTIVE_SUFFIXES or
                                      PurePosixPath(path).suffix != PurePosixPath(original).suffix.lower()):
                 raise InputError(f"Invalid native asset path {path!r} for {original!r}; relocate without changing its format")
-            if path and original.endswith(".mcmeta") and original[:-7] in target_paths and path != f"{target_paths[original[:-7]]}.mcmeta":
-                raise InputError(f"Animation sidecar {original!r} must stay next to its texture")
+            if original.endswith(".mcmeta") and original[:-7] in target_paths:
+                texture = target_paths[original[:-7]]
+                if path != (texture + ".mcmeta" if texture else None):
+                    raise InputError(f"Animation sidecar {original!r} must stay next to its texture")
             mode = "native" if path else "notice" if asset.notice else "preserved-only"
             raw_path = path or RAW_PREFIX + original
             if path and path.endswith(".lang"):
@@ -138,7 +140,8 @@ def recover(source: ModInput, mod_id: str) -> Assets:
     for path in sorted(source.files):
         old_style = path.startswith("mods/") and len(path.split("/")) >= 4 and "/".join(path.split("/")[2:]) == "sounds.json"
         notice = bool(re.fullmatch(r"(?i)(?:meta-inf/)?(?:license|notice|copying|credits)(?:[._-][a-z0-9_.-]+)?", path))
-        if not (is_legacy_asset(path) or path.startswith("data/") or old_style or notice):
+        sidecar = path.endswith(".mcmeta") and path[:-7] in source.files and is_legacy_asset(path[:-7])
+        if not (is_legacy_asset(path) or path.startswith("data/") or old_style or notice or sidecar):
             continue
         if PurePosixPath(path).suffix.lower() in INACTIVE_SUFFIXES:
             raise InputError(f"Archive member {path!r} is executable or embedded code, not an asset")

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import json
+import math
 import os
 import re
 from typing import Protocol
@@ -28,9 +29,16 @@ def _invalid_constant(value: str):
     raise InputError(f"Rewrite JSON cannot contain {value}")
 
 
+def _finite_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise InputError("Rewrite JSON number exceeds the finite range")
+    return number
+
+
 def object_from_json(raw: str | bytes) -> dict:
     try:
-        data = json.loads(raw, object_pairs_hook=_unique, parse_constant=_invalid_constant)
+        data = json.loads(raw, object_pairs_hook=_unique, parse_constant=_invalid_constant, parse_float=_finite_float)
     except (ValueError, UnicodeError, RecursionError) as exc:
         raise InputError("Expected valid, unambiguous rewrite JSON") from exc
     if not isinstance(data, dict):
@@ -115,4 +123,4 @@ Inventory this batch of decompiled Java from one exact original archive. Identif
 
 IMPLEMENT = _BASE + """
 Write or repair a native rewrite with the supplied package and mod ID. A fixed Gradle project provides NeoForge; no external Maven dependencies, build scripts, coremods, custom loader configuration, native executables or tests. Java paths are relative to src/main/java and must be in the supplied package (subpackages allowed). Your PortedMod.java must declare @Mod with the requested ID. JSON resource paths are relative to src/main/resources and must be under assets/<mod ID>/ or data/<mod ID>/. Use original artwork through the supplied asset paths, never placeholders. The tool copies original bytes independently. Add new JSON metadata such as models, recipes and language aliases where necessary. Asset relocation is optional and uses an exact source path and a new path under your namespace; omit entries to use the tool's defaults. Do not overwrite original asset or translation values.
-Output exactly {"java":{"package/path/PortedMod.java":"Java source",...}, "resources":{"data/.../file.json":{"field":"value"},...}, "asset_targets":{"old path":"new path",...}, "features":{"inventory ID":{"status":"implemented|missing|differs", "detail":"concrete work or gap", "cases":["provided observation ID", ...]},...}}. Return a complete project snapshot (not a patch); include every frozen inventory ID once, even if not implemented. Only cite observation IDs from the trusted baseline. Do not change case IDs or hide failures to pass the build. If more exact code is needed, respond only with {"read":["original chunk ID", ...]} (at most 4) before writing the project. Existing compiler or independent comparison failures are for fixing the implementation, not altering the original requirements."""
+Output exactly {"java":{"package/path/PortedMod.java":"Java source",...}, "resources":{"data/.../file.json":{"field":"value"},...}, "asset_targets":{"old path":"new path",...}, "features":{"inventory ID":{"status":"implemented|missing|differs", "detail":"concrete work or gap", "cases":["provided observation ID", ...]},...}}. Include every frozen inventory ID, even if not implemented. Only cite observation IDs from the trusted baseline. Do not change case IDs or hide failures to pass the build. For a small mod, return the complete snapshot in one reply. For a larger project, return {"write":{"java":{...}, "resources":{...}, "asset_targets":{...}, "features":{...}}} one group of files at a time, omitting unchanged sections. New entries are added and existing entries replaced; set a previously written key to null to delete it. The tool will show a draft_index of staged keys; use {"read_draft":["java:relative/path.java", ...]} (at most 4 keys) to see specific staged values. When your draft includes all files and coverage, return {"finish":true}; nothing runs before final validation. If more exact original code is needed, respond only with {"read":["original chunk ID", ...]} (at most 4). Existing compiler or independent comparison failures are for fixing the implementation, not altering the original requirements."""

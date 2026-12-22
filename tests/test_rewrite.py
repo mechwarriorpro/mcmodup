@@ -1,6 +1,7 @@
 """Exercise the backend contract, comparison gates, and prompt/asset isolation without inference costs."""
 
 from dataclasses import replace
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -14,7 +15,7 @@ from mcmodup.inputs import InputError, open_input
 from mcmodup.rewrite import Options, PROVENANCE, REPORT, VERSION, _analyze, _candidate, _generate, rewrite
 from mcmodup.rewrite_ai import ANALYZE, Endpoint
 from mcmodup.rewrite_assets import recover
-from mcmodup.rewrite_verify import compare, validate_trace
+from mcmodup.rewrite_verify import check_resource_hashes, compare, validate_trace
 from mcmodup.source_ports import digest
 from test_cli import run_cli
 from test_pack import fixture_class, jar, u2
@@ -92,7 +93,7 @@ class RewriteTests(unittest.TestCase):
         jar(target, **{JAVA[:-5] + ".class": cls, **{p.relative_to(resources).as_posix(): p.read_bytes()
                                                      for p in resources.rglob("*") if p.is_file()}})
 
-    def workflow(self, opts, model, *, mismatch=False, fail_first=False):
+    def workflow(self, opts, model, *, mismatch=False, fail_first=False, client=False, skip_texture=False):
         compiled, calls = [], []
 
         def compile_once(work, java, timeout):
@@ -104,7 +105,22 @@ class RewriteTests(unittest.TestCase):
 
         def oracle(runner, stage, artifact, version, timeout):
             calls.append((runner, stage))
-            return observation(digest(artifact), stage, 11 if mismatch and stage == "target" else 7)
+            if stage == "original":
+                self.assertNotEqual(artifact, self.original)
+                self.assertEqual(digest(artifact), digest(self.original))
+            trace = observation(digest(artifact), stage, 11 if mismatch and stage == "target" else 7)
+            if client:
+                source_paths = (ICON, ICON + ".mcmeta", "assets/Sample/lang/en_US.lang")
+                target_paths = (OUTPUT_ICON, OUTPUT_ICON + ".mcmeta", "assets/sample_rewrite/lang/en_us.json")
+                paths = source_paths if stage == "original" else target_paths
+                if skip_texture and stage == "target":
+                    paths = paths[1:]
+                with ZipFile(artifact) as archive:
+                    hashes = {path: sha256(archive.read(path)).hexdigest() for path in paths}
+                trace["observations"]["marker.render"] = {"side": "client", "value": {"missing_sprite": False}, "resources": hashes}
+                validate_trace(trace, stage, trace["environment"]["minecraft"], digest(artifact))
+                check_resource_hashes(trace, artifact)
+            return trace
 
         with (patch("mcmodup.rewrite.require_jdk", return_value="java"),
               patch("mcmodup.rewrite.decompile_original", self.fake_decomp),
@@ -123,6 +139,7 @@ class RewriteTests(unittest.TestCase):
         self.assertEqual(report["classes_scanned"], 1)
         self.assertEqual([row["compiled"] for row in report["attempts"]], [False, True])
         self.assertIn("Compiler rejected bad call", model.requests[-1][1]["feedback"])
+        self.assertIn(JAVA, model.requests[-1][1]["previous_candidate"]["java"])
         self.assertIn("client observation", " ".join(report["unresolved"]))
         with ZipFile(self.out / report["artifact"]["path"]) as built:
             self.assertEqual(built.read(OUTPUT_ICON), b"original bytes")
@@ -145,6 +162,38 @@ class RewriteTests(unittest.TestCase):
         self.assertFalse(report["ready"])
         self.assertTrue((self.out / "project/src/main/java" / JAVA).is_file())
         self.assertFalse((self.out / "mods").exists())
+
+    def test_default_stage_requires_matched_use_of_each_non_notice_asset(self):
+        report, _ = self.workflow(replace(self.options, attempts=1, allow_preview=False), ScriptedModel(), client=True)
+        self.assertTrue(report["ready"] and not report["parity_verified"], report["unresolved"])
+        self.assertEqual(set(report["comparison"]["matched_assets"]), {ICON, ICON + ".mcmeta", "assets/Sample/lang/en_US.lang"})
+        self.assertEqual(report["unresolved"], [])
+
+    def test_same_render_value_without_observed_texture_is_not_a_match(self):
+        report, _ = self.workflow(replace(self.options, attempts=1), ScriptedModel(), client=True, skip_texture=True)
+        self.assertFalse(report["ready"] or report["artifact"])
+        self.assertEqual(report["comparison"]["resource_changes"], ["marker.render"])
+        self.assertIn(f"{ICON}: no matching independent client observation", " ".join(report["unresolved"]))
+
+    def test_dependency_without_native_equivalent_blocks_default_stage(self):
+        with ZipFile(self.original, "a") as source:
+            source.writestr("mcmod.info", json.dumps([{"modid": MOD, "requiredMods": ["required_external"]}]))
+        model = ScriptedModel()
+        report, _ = self.workflow(replace(self.options, allow_preview=False), model, client=True)
+        self.assertTrue(report["comparative_checks_matched"])
+        self.assertFalse(report["ready"])
+        self.assertIn("required_external", " ".join(report["unresolved"]))
+        self.assertEqual(report["dependencies"]["declared"][0]["status"], "not_found")
+        self.assertEqual(len(report["attempts"]), 1, "Model retries cannot add dependencies to the stock build")
+
+    def test_hash_claims_require_exact_resource_from_tested_jar(self):
+        checksum = digest(self.original)
+        trace = observation(checksum, "original", 7)
+        trace["observations"][CASE]["resources"] = {ICON: "0" * 64}
+        validate_trace(trace, "original", "1.7.10", checksum)
+        self.assertRaisesRegex(InputError, "did not match bytes", check_resource_hashes, trace, self.original)
+        trace["observations"][CASE]["resources"] = {"../outside": "0" * 64}
+        self.assertRaisesRegex(InputError, "resource hashes", validate_trace, trace, "original", "1.7.10", checksum)
 
     def test_no_oracle_requires_explicit_preview_and_never_claims_runtime_evidence(self):
         self.assertRaisesRegex(InputError, "--oracle", rewrite, self.original, replace(self.options, oracle=None, allow_preview=False), ScriptedModel())
@@ -190,6 +239,27 @@ class RewriteTests(unittest.TestCase):
             self.assertEqual(ask.call_args.args[1]["original_code"], {"a@0": {"text": "first"}})
         with patch.object(model, "ask", return_value={"read": ["../../outside"]}):
             self.assertRaisesRegex(InputError, "unknown original code", _generate, model, {}, chunks, 16_000)
+
+    def test_model_can_accumulate_a_multiturn_draft_without_running_it(self):
+        model = ScriptedModel()
+        chunks = {"a@0": {"text": "first"}, "b@0": {"text": "other"}, "c@0": {"text": "x" * 17_000}}
+        helper = JAVA.replace("PortedMod.java", "Obsolete.java")
+        replies = [{"read": ["a@0"]}, {"read": ["b@0"]},
+                   {"write": {"java": {JAVA: "registration", helper: "before removal"}}},
+                   {"read_draft": [f"java:{JAVA}"]},
+                   {"write": {"java": {helper: None}, "features": {KEY: {"status": "missing", "detail": "fixture", "cases": []}}}},
+                   {"finish": True}]
+        with patch.object(model, "ask", side_effect=replies) as ask:
+            project = _generate(model, {}, chunks, 16_000)
+        self.assertEqual(project["java"], {JAVA: "registration"})
+        self.assertEqual(project["features"][KEY]["status"], "missing")
+        self.assertEqual(list(ask.call_args_list[2].args[1]["original_code"]), ["b@0", "a@0"])
+        self.assertEqual(ask.call_args_list[4].args[1]["draft_entries"], {f"java:{JAVA}": "registration"})
+        for response, diagnostic in (({"read_draft": ["java:missing.java"]}, "unknown draft"),
+                                     ({"write": {"java": {"../../outside": "ignored"}}}, "Invalid draft entry"),
+                                     ({"finish": True}, "empty rewrite draft")):
+            with self.subTest(response=response), patch.object(model, "ask", return_value=response), self.assertRaisesRegex(InputError, diagnostic):
+                _generate(model, {}, chunks, 16_000)
 
     def test_trace_requires_exact_hash_version_side_and_a_json_type_match(self):
         source = observation("0" * 64, "original", True)

@@ -9,13 +9,13 @@ public final class LegacyRewriteRegistryProbe {
     @Mod.EventHandler
     public void check(FMLServerStartedEvent event) {
         try {
-            varCheck();
-        } catch (ReflectiveOperationException ex) {
+            measure();
+        } catch (Throwable ex) {
             System.err.println("MCMODUP_REWRITE_FAIL " + ex);
         }
     }
 
-    private void varCheck() throws ReflectiveOperationException {
+    private void measure() throws ReflectiveOperationException {
         java.lang.reflect.Method find = GameRegistry.class.getMethod("findItem", String.class, String.class);
         Object marker = find.invoke(null, "ai_rewrite_fixture", "marker");
         if (marker == null) throw new IllegalStateException("Legacy marker was not registered");

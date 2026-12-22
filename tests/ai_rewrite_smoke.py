@@ -54,8 +54,8 @@ def oracle(root: Path, stage: str, artifact: Path, version: str) -> None:
         platform = discover(server)
         assert platform.neoforge == "21.1.267", platform.report()
         runtime = instance_runtime(server, platform).report()
-        paths = [server / row["file"] for row in runtime["files"] if row["file"].endswith(".jar")]
-        paths.sort(key=lambda path: (not path.name.endswith("-server.jar"), path.name))
+        paths = [server / row["file"] for row in runtime["files"] if row["file"].endswith(".jar") and not row["file"].endswith("-extra.jar")]
+        paths.sort(key=lambda path: (0 if path.name.endswith("-server.jar") else 1 if path.name.endswith("-srg.jar") else 2, path.name))
         probe = compile_probe(FIXTURES / "ModernRewriteRegistryProbe.java", scratch / "probe", paths, legacy=False,
                               metadata=_metadata(ModMetadata(""), "mcmodup_rewrite_check", "Rewrite comparison probe", "1.0.0", "Unlicense"))
         loader, release, launch = "neoforge", "21.1.267", shlex.split(runtime["launch"]["unix"])
@@ -108,9 +108,12 @@ oracle(Path({str(root)!r}), sys.argv[1], Path(sys.argv[2]), sys.argv[3])
                                               "sources": sources}]}
                 else:
                     assert data["baseline_cases"]["marker.stack_limit"]["value"] == 17
-                    broken = len(requests) == 2
-                    if not broken:
+                    step = len(requests)
+                    if step == 3:
                         assert "unknownCompilerSymbol" in data["feedback"], data["feedback"]
+                    if step == 4:
+                        assert "Independent runtime observations differed" in data["feedback"], data["feedback"]
+                        assert '"value": 18' in data["feedback"], data["feedback"]
                     response = {"java": {ENTRY: """package mcmodup.generated.ai_rewrite_fixture;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.bus.api.IEventBus;
@@ -124,7 +127,7 @@ public final class PortedMod {
         items.register(bus);
     }
 }
-""".replace("STACK_SIZE", "unknownCompilerSymbol" if broken else "17")},
+""".replace("STACK_SIZE", {2: "unknownCompilerSymbol", 3: "18", 4: "17"}[step])},
                         "resources": {f"assets/{MOD}/models/item/marker.json": {"parent": "minecraft:item/generated",
                             "textures": {"layer0": f"{MOD}:item/marker"}},
                             f"assets/{MOD}/lang/en_us.json": {f"item.{MOD}.marker": "Archive Marker"}},
@@ -146,7 +149,7 @@ public final class PortedMod {
         try:
             result = subprocess.run([sys.executable, "-m", "mcmodup", "rewrite-mod", str(original),
                 "--vineflower", str(root / "vineflower.jar"), "--api-base", f"http://127.0.0.1:{server.server_port}/v1",
-                "--model", "scripted-ci", "--oracle", str(runner), "--attempts", "2", "--allow-unverified-preview",
+                "--model", "scripted-ci", "--oracle", str(runner), "--attempts", "3", "--allow-unverified-preview",
                 "-o", str(output), "--json"], capture_output=True, text=True, timeout=1020)
         finally:
             server.shutdown()
@@ -154,15 +157,18 @@ public final class PortedMod {
     evidence = result.stdout
     if result.returncode:
         try:
-            evidence = json.dumps(json.loads(evidence)["attempts"], indent=2)
+            attempts = json.loads(evidence)["attempts"]
+            evidence = "\n".join(f"Attempt {row['number']} (compiled={row['compiled']})\n{row.get('diagnostic', '')[-1800:]}"
+                                 for row in attempts)
         except (ValueError, KeyError):
-            pass
-        raise AssertionError("\n".join(errors) + "\n" + result.stderr[-2000:] + "\n" + evidence[-4500:])
+            evidence = evidence[-2000:]
+        raise AssertionError("\n".join(filter(None, [evidence, "\n".join(errors)[:800], result.stderr[-1500:]])))
     report = json.loads(evidence)
-    assert not errors and len(requests) == 3 and file_digest(original) == checksum, errors
+    assert not errors and len(requests) == 4 and file_digest(original) == checksum, errors
     assert report["classes_scanned"] == 1 and report["comparative_checks_matched"] and not report["parity_verified"], report
     assert report["comparison"]["matched"] == ["marker.stack_limit", "negative.unregistered"], report
-    assert [row["compiled"] for row in report["attempts"]] == [False, True], report
+    assert [row["compiled"] for row in report["attempts"]] == [False, True, True], report
+    assert "Independent runtime observations differed" in report["attempts"][1]["diagnostic"], report
     artifact = output / report["artifact"]["path"]
     assert file_digest(artifact) == report["artifact"]["sha256"]
     native = _native(artifact, artifact.name, "21.1.267")
@@ -172,7 +178,7 @@ public final class PortedMod {
         assert json.loads(built.read(f"assets/{MOD}/lang/en_us.json"))["item.archiveMarker.name"] == "Archive Marker"
         assert json.loads(built.read(PROVENANCE))["original_sha256"] == checksum
         assert not any(path.startswith("rewritefixture/") or "Probe.class" in path or path.endswith(".jar") for path in built.namelist())
-    notice("AI rewrite workflow verified with scripted inference", "Vineflower read the Forge original. A real javac failure was repaired through the model protocol. "
+    notice("AI rewrite workflow verified with scripted inference", "Vineflower read the Forge original. Both a real javac failure and a measured difference were repaired through the model protocol. "
            "Independent stock-server probes measured stack limit 17 and an unregistered control on both loaders; original PNG bytes survived. "
            f"Candidate SHA-256 {file_digest(artifact)}. No live inference or client-parity claim.")
 

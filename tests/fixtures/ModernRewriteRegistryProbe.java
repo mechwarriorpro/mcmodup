@@ -14,9 +14,10 @@ public final class ModernRewriteRegistryProbe {
     private static void check(ServerStartedEvent event) {
         try {
             var items = BuiltInRegistries.ITEM;
-            var item = items.getOptional(ResourceLocation.parse("ai_rewrite_fixture:marker")).orElseThrow();
-            var limit = new ItemStack(item).getMaxStackSize();
-            var missing = items.getOptional(ResourceLocation.parse("ai_rewrite_fixture:not_registered")).isEmpty();
+            var id = ResourceLocation.parse("ai_rewrite_fixture:marker");
+            if (!items.containsKey(id)) throw new IllegalStateException("Modern marker was not registered");
+            var limit = new ItemStack(items.get(id)).getMaxStackSize();
+            var missing = !items.containsKey(ResourceLocation.parse("ai_rewrite_fixture:not_registered"));
             System.out.println("MCMODUP_REWRITE_OBS " + limit + " " + missing);
         } catch (Throwable failure) {
             System.err.println("MCMODUP_REWRITE_FAIL " + failure);

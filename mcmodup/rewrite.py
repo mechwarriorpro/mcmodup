@@ -9,6 +9,7 @@ import tempfile
 
 from . import MINECRAFT_VERSION, NEOFORGE_VERSION
 from .api import ApiContext
+from .audit import ModMetadata
 from .classfiles import CLASS_LIMIT, read_class
 from .decompile import DecompileOptions, decompile_mod, decompile_original
 from .inputs import InputError, open_input
@@ -29,6 +30,8 @@ RESERVED = {"minecraft", "neoforge", "forge", "legacyconnector", "fml", "java"}
 VERSION = "1.0.0-ai-preview"
 MAX_FILES = 1_200
 MAX_GENERATED = 4 * 1024 * 1024
+MAX_GENERATION_TURNS = 24
+SECTIONS = {"java", "resources", "asset_targets", "features"}
 
 
 @dataclass(frozen=True)
@@ -103,24 +106,70 @@ def _analyze(model: Model, context: dict, chunks: dict[str, dict], limit: int) -
     return summaries, features
 
 
+def _select(values: dict, keys: object, kind: str) -> dict:
+    if (not isinstance(keys, list) or not 1 <= len(keys) <= 4 or
+            any(not isinstance(key, str) or key not in values for key in keys) or len(set(keys)) != len(keys)):
+        raise InputError(f"Model requested unknown {kind} or too many entries")
+    return {key: values[key] for key in keys}
+
+
+def _write_draft(draft: dict, changes: object) -> None:
+    if not isinstance(changes, dict) or not changes or changes.keys() - SECTIONS or any(not isinstance(v, dict) for v in changes.values()):
+        raise InputError("A draft write must contain only Java, resources, asset targets and feature entries")
+    for section, rows in changes.items():
+        for key, value in rows.items():
+            if not safe_path(key):
+                raise InputError(f"Invalid draft entry name: {key!r}")
+            if value is None:
+                if key not in draft[section]:
+                    raise InputError(f"Draft cannot delete an unwritten entry: {key!r}")
+                del draft[section][key]
+            else:
+                draft[section][key] = value
+    if (len(draft["java"]) + len(draft["resources"]) > MAX_FILES or
+            any(len(rows) > 20_000 for rows in draft.values()) or json_size(draft) > MAX_GENERATED):
+        raise InputError("Draft exceeds the rewrite project limit")
+
+
 def _generate(model: Model, request: dict, original: dict[str, dict], limit: int) -> dict:
-    # Small archives get all code on every attempt; for larger ones the model
-    # can inspect bounded excerpts instead of guessing from summaries alone.
-    full = request | {"original_code": original}
-    if json_size(full) + len(IMPLEMENT) <= limit:
-        return _ask(model, IMPLEMENT, full, limit)
-    base = request | {"original_code_index": list(original)}
-    data = base
-    for _ in range(9):
+    # No conversation state is assumed at the HTTP endpoint. Drafts and source
+    # lookups are data kept by the updater, not model tools or executed files.
+    indexed = request | {"original_code_index": list(original)}
+    draft = {key: {} for key in sorted(SECTIONS)}
+    latest, history, read_draft = {}, {}, {}
+    for _ in range(MAX_GENERATION_TURNS):
+        draft_entries = {f"{section}:{key}": value for section, rows in draft.items() for key, value in rows.items()}
+        state = {"draft_index": sorted(draft_entries)} if draft_entries else {}
+        if read_draft:
+            state["draft_entries"] = read_draft
+        full = request | state | {"original_code": original}
+        if json_size(full) + len(IMPLEMENT) <= limit:
+            data = full
+        else:
+            data = indexed | state
+            if latest:
+                data |= {"original_code": latest.copy()}
+            # Keep earlier requested excerpts while they still fit in context.
+            for key in reversed(history):
+                code = data.get("original_code", {}) | {key: history[key]}
+                if json_size(data | {"original_code": code}) + len(IMPLEMENT) <= limit:
+                    data["original_code"] = code
         response = _ask(model, IMPLEMENT, data, limit)
-        if response.keys() != {"read"}:
+        latest, read_draft = {}, {}
+        if response.keys() == {"read"}:
+            latest = _select(original, response["read"], "original code")
+            history.update(latest)
+        elif response.keys() == {"read_draft"}:
+            read_draft = _select(draft_entries, response["read_draft"], "draft entries")
+        elif response.keys() == {"write"}:
+            _write_draft(draft, response["write"])
+        elif response == {"finish": True} and response["finish"] is True:
+            if not draft_entries:
+                raise InputError("Cannot finish an empty rewrite draft")
+            return draft
+        else:
             return response
-        ids = response["read"]
-        if (not isinstance(ids, list) or not 1 <= len(ids) <= 4 or
-                any(not isinstance(key, str) or key not in original for key in ids) or len(set(ids)) != len(ids)):
-            raise InputError("Model requested unknown original code or too many chunks")
-        data = base | {"original_code": {key: original[key] for key in ids}}
-    raise InputError("The model used its source reading budget without producing a candidate")
+    raise InputError("The model used its generation turn budget without producing a candidate")
 
 
 def _candidate(response: dict, assets: Assets, package: str, inventory: dict, baseline: dict | None):
@@ -169,7 +218,7 @@ def _candidate(response: dict, assets: Assets, package: str, inventory: dict, ba
     return files, rows, coverage
 
 
-def _project(files: dict, mod, mod_id: str, package: str, provenance: dict) -> dict:
+def _project(files: dict, mod: ModMetadata, mod_id: str, package: str, provenance: dict) -> dict:
     return files | {
         "settings.gradle": f"rootProject.name = '{mod_id}'\n",
         "gradle.properties": "org.gradle.jvmargs=-Xmx2G\n",
@@ -216,19 +265,47 @@ def _verify_artifact(artifact: Path, files: dict, package: str, mod_id: str) -> 
 
 def _gaps(inventory: dict, coverage: dict, baseline: dict | None, comparison: dict | None, assets: list[dict]) -> list[str]:
     gaps = []
+    cases = baseline["observations"] if baseline else {}
+    matched = set(comparison["matched"]) if comparison else set()
+    used = comparison["matched_assets"] if comparison else {}
     for key, feature in inventory.items():
         row = coverage[key]
         if row["status"] != "implemented":
             gaps.append(f"{key}: model reports {row['status']}")
-        sides = {baseline["observations"][case]["side"] for case in row["cases"] if comparison and case in comparison["matched"]}
+        sides = {cases[case]["side"] for case in row["cases"] if case in matched}
         need = SIDES - {"both"} if feature["side"] == "both" else {feature["side"]}
         if missing := need - sides:
             gaps.append(f"{key}: no matching independent observation for {', '.join(sorted(missing))}")
-    if any(row["mode"] == "preserved-only" for row in assets):
-        gaps.append("Some original assets are retained as reference bytes but not mapped to runtime resources")
-    if any((row["runtime_path"] or "").startswith("assets/") for row in assets) and (not comparison or "client" not in comparison["matched_sides"]):
-        gaps.append("Original assets are present but have no matching independent client observation")
+    for row in assets:
+        original, path = row["original"], row["runtime_path"]
+        if row["mode"] == "notice":
+            continue
+        if not path:
+            gaps.append(f"{original}: retained as reference bytes but not mapped to a runtime resource")
+            continue
+        sides = {cases[case]["side"] for case in used.get(original, ())}
+        if path.startswith("assets/") and "client" not in sides:
+            gaps.append(f"{original}: no matching independent client observation of asset use")
+        elif not sides:
+            gaps.append(f"{original}: no matching independent observation of data resource use")
     return gaps
+
+
+def _dependencies(static: dict) -> tuple[dict, list[str]]:
+    declared = [row for row in static["declared_dependencies"] if row["status"] != "loader"]
+    binary = static["binary_dependencies"]
+    ambiguous = static["ambiguous_dependency_classes"]
+    unknown = static["unknown_external_classes"]
+    dependencies = {"declared": declared, "binary": binary, "ambiguous_classes": ambiguous,
+                    "unknown_external_classes": unknown, "native_provider_resolution": "not-supported"}
+    gaps = [f"Legacy dependency {row['id']!r} ({row['status']} in the input) has no verified native provider or integration test"
+            for row in declared if row["required"]]
+    gaps += [f"Referenced legacy provider {row['archive']!r} is outside the standalone native build" for row in binary]
+    if ambiguous:
+        gaps.append(f"{len(ambiguous)} original class references have ambiguous pack providers")
+    if unknown["count"]:
+        gaps.append(f"{unknown['count']} original external class references were not attributed to a platform or provider")
+    return dependencies, gaps
 
 
 def _rewrite(pack, mod, options: Options, model: Model, java: str, work: Path, out: Path, runner: Path | None) -> dict:
@@ -262,49 +339,80 @@ def _rewrite(pack, mod, options: Options, model: Model, java: str, work: Path, o
     context = {"source_minecraft": old_version, "legacy_ids": ids, "original_sha256": checksum,
                "target_minecraft": MINECRAFT_VERSION, "target_neoforge": NEOFORGE_VERSION,
                "target_mod_id": native_id, "target_package": package}
-    baseline = observe(runner, "original", mod.path, old_version, options.timeout) if runner else None
+    baseline = None
+    oracle_hash = digest(runner) if runner else None
+    if runner:
+        # The runner never needs a writable path into the source installation.
+        snapshot = work / "original" / mod.path.name
+        snapshot.parent.mkdir()
+        shutil.copyfile(mod.path, snapshot)
+        if digest(snapshot) != checksum:
+            raise InputError("Original changed before the baseline snapshot")
+        baseline = observe(runner, "original", snapshot, old_version, options.timeout)
+        if digest(runner) != oracle_hash:
+            raise InputError("The independent observation runner changed during baseline collection")
+    dependencies, dependency_gaps = _dependencies(plan["static"])
+    # Unported dependencies cannot be fixed by retrying the same stock build.
+    # Still produce a reviewable project, but never stage it by default.
     summaries, inventory = _analyze(model, context, chunks, options.context_chars)
     request = context | {"inventory": inventory, "analysis_notes": summaries, "original_assets": assets.index(),
                          "legacy_dependencies": [{"id": row["id"], "required": row["required"], "status": row["status"]}
-                                                 for row in plan["static"]["declared_dependencies"]],
+                                                 for row in dependencies["declared"]],
+                         "static_port_notes": [{key: row[key] for key in ("id", "priority", "action")} for row in plan["work"]],
                          "baseline_cases": baseline["observations"] if baseline else {}}
     report = {"schema_version": 1, "mode": "ai-native-rewrite-preview", "input": plan["input"], "target": plan["target"],
               "native_id": native_id, "classes_scanned": len(mod.classes), "source_files": list(sources),
               "source_chunks": len(chunks), "feature_inventory": inventory, "baseline": baseline, "attempts": [],
-              "original_assets": [], "unresolved": [], "ready": False, "comparative_checks_matched": False,
+              "observation_runner_sha256": oracle_hash, "workspace_attempt": None, "dependencies": dependencies,
+              "original_assets": [], "unresolved": dependency_gaps.copy(), "ready": False, "comparative_checks_matched": False,
               "parity_verified": False, "artifact": None}
-    meta = next((row for row in mod.audit.mods if row.mod_id in ids), mod.audit.mods[0] if mod.audit.mods else None)
-    if meta is None:
-        from .audit import ModMetadata
-        meta = ModMetadata("")
+    meta = next((row for row in mod.audit.mods if row.mod_id in ids), ModMetadata(""))
     project = None
     chosen = None
     feedback = ""
+    previous = None
     for i in range(1, options.attempts + 1):
         candidate = work / f"attempt-{i}"
         attempt = {"number": i, "compiled": False}
         report["attempts"].append(attempt)
         try:
-            generated = _generate(model, request | {"feedback": feedback}, chunks, options.context_chars)
+            data = request | {"feedback": feedback, "attempt": i}
+            if previous:
+                # Give repair attempts their own code back when it fits. Prefer
+                # retaining source-inspection headroom over echoing a huge project.
+                with_previous = data | {"previous_candidate": previous}
+                if json_size(with_previous) + len(IMPLEMENT) <= options.context_chars * 3 // 4:
+                    data = with_previous
+            generated = _generate(model, data, chunks, options.context_chars)
             files, rows, coverage = _candidate(generated, assets, package, inventory, baseline)
+            previous = generated
             project = _project(files, meta, native_id, package, context | {"parity_verified": False, "preview": True})
-            report.update(original_assets=rows, implementation=coverage, comparison=None, candidate_observations=None,
-                          unresolved=_gaps(inventory, coverage, baseline, None, rows), comparative_checks_matched=False)
+            report.update(original_assets=rows, implementation=coverage, comparison=None, candidate_observations=None, workspace_attempt=i,
+                          unresolved=dependency_gaps + _gaps(inventory, coverage, baseline, None, rows), comparative_checks_matched=False)
             write_workspace(candidate, project)
             _compile(candidate, java, options.timeout)
             artifact = candidate / "build/libs" / f"{native_id}-{VERSION}.jar"
             _verify_artifact(artifact, project, package, native_id)
             attempt["compiled"] = True
+            if runner and digest(runner) != oracle_hash:
+                raise InputError("The independent observation runner no longer matches the baseline runner")
             observed = observe(runner, "target", artifact, old_version, options.timeout) if runner else None
-            comparison = compare(baseline, observed) if observed else None
+            if runner and digest(runner) != oracle_hash:
+                raise InputError("The independent observation runner changed during candidate comparison")
+            comparison = compare(baseline, observed, rows) if observed else None
             gaps = _gaps(inventory, coverage, baseline, comparison, rows)
-            report.update(comparison=comparison, candidate_observations=observed, unresolved=gaps,
+            report.update(comparison=comparison, candidate_observations=observed, unresolved=dependency_gaps + gaps,
                           comparative_checks_matched=bool(comparison and comparison["equal"]))
             if comparison and not comparison["equal"]:
-                delta = {key: observed["observations"][key] for key in comparison["changed"][:24]}
-                raise InputError(f"Independent runtime observations differed: {json.dumps(comparison)}. Changed target values: {json.dumps(delta)}")
-            if gaps and not options.allow_preview:
-                raise InputError("Unresolved features/evidence: " + "; ".join(gaps[:30]))
+                diff = {key: comparison[key][:24] for key in ("missing", "unexpected", "changed", "resource_changes")}
+                delta = {key: observed["observations"][key] for key in diff["changed"]}
+                raise InputError(f"Independent runtime observations differed: {json.dumps(diff)}. Changed target values: {json.dumps(delta)}")
+            if not options.allow_preview:
+                if dependency_gaps:
+                    attempt["diagnostic"] = "Unresolved original dependencies: " + "; ".join(dependency_gaps[:30])
+                    break
+                if gaps:
+                    raise InputError("Unresolved features/evidence: " + "; ".join(gaps[:30]))
             chosen = artifact
             break
         except (InputError, OSError, UnicodeError, RecursionError) as exc:
