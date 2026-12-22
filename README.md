@@ -2,6 +2,10 @@
 
 Prepare standalone **Minecraft 1.21.1 / NeoForge** modpack updates from installed files. Analyze legacy Forge mods, stage compatible native builds, compile reviewed source ports, or ask a configured AI model to write a native rewrite from the original archive. Full parity is not automatic.
 
+## Install on Windows
+
+Download **MCModUp-0.1.0-Windows-x64-Setup.exe** from the [GitHub release](https://github.com/mechwarriorpro/mcmodup/releases/tag/v0.1.0), run Setup, then open **MCModUp** from the Start menu. The installer includes Python and adds a desktop launcher and a command-line shortcut. Java, Minecraft, and an AI model are not bundled. See the [Windows installation guide](docs/windows-install.md).
+
 ## Rewrite an original mod with AI
 
 ```sh

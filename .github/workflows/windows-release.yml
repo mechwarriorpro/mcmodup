@@ -1,0 +1,93 @@
+name: Build and Verify Windows Installer
+
+on:
+  push:
+    paths:
+      - '.github/workflows/windows-release.yml'
+      - 'packaging/windows/**'
+      - 'mcmodup/**'
+      - 'pyproject.toml'
+      - 'docs/windows-install.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - name: Install pinned freezing tools
+        run: python -m pip install --only-binary=:all: --require-hashes -r packaging/windows/requirements.txt
+      - name: Build Windows x64 setup executable
+        id: build
+        shell: pwsh
+        run: |
+          python packaging/windows/build.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = python packaging/windows/build.py --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Install, run the packaged desktop and CLI, and uninstall
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.build.outputs.version }}
+        run: python packaging/windows/smoke.py "dist/windows-release/MCModUp-${env:RELEASE_VERSION}-Windows-x64-Setup.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MCModUp-${{ steps.build.outputs.version }}-Windows-x64
+          path: |
+            dist/windows-release/MCModUp-${{ steps.build.outputs.version }}-Windows-x64-Setup.exe
+            dist/windows-release/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+
+  attach-to-draft:
+    needs: windows
+    if: github.repository == 'mechwarriorpro/mcmodup'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.windows.outputs.version }}
+    steps:
+      - name: Find the maintainer-created draft for this exact commit
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          draft=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -r \
+            --arg tag "v$RELEASE_VERSION" --arg commit "$GITHUB_SHA" \
+            '.[] | select(.draft and .tag_name == $tag and .target_commitish == $commit) | .id')
+          if [[ -n "$draft" ]]; then
+            echo "matched=true" >> "$GITHUB_OUTPUT"
+          else
+            echo 'No matching draft; the tested installer is available in the workflow artifacts.'
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.draft.outputs.matched == 'true'
+        with:
+          name: MCModUp-${{ needs.windows.outputs.version }}-Windows-x64
+          path: release-assets
+      - name: Attach the tested installer and checksums, leaving the release a draft
+        if: steps.draft.outputs.matched == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        working-directory: release-assets
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          gh release upload "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" \
+            "MCModUp-$RELEASE_VERSION-Windows-x64-Setup.exe" SHA256SUMS.txt

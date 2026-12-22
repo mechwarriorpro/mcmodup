@@ -98,10 +98,10 @@ def handler(state: UpdateInventory, output: Path | None, *, output_pack: bool = 
     return Handler
 
 
-def serve(state: UpdateInventory, output: Path | None, host: str, port: int, *, output_pack: bool = False,
-          pins: dict[str, str] | None = None) -> None:
-    if not 1 <= port <= 65535:
-        raise InputError("Use an HTTP port between 1 and 65535.")
+def create_server(state: UpdateInventory, output: Path | None, host: str, port: int, *, output_pack: bool = False,
+                  pins: dict[str, str] | None = None) -> ThreadingHTTPServer:
+    if not 0 <= port <= 65535:
+        raise InputError("Use an HTTP port between 1 and 65535, or 0 to choose an available port.")
     if output is not None:
         if host not in {"127.0.0.1", "localhost"}:
             raise InputError("Use --host 127.0.0.1 for a writable workbench; network previews are read-only.")
@@ -109,8 +109,14 @@ def serve(state: UpdateInventory, output: Path | None, host: str, port: int, *, 
         if output.exists() or output.is_symlink() or any(output.resolve().is_relative_to(root) for root in (state.source, state.target)):
             raise InputError("Choose a new output directory outside both modpacks.")
         output = output.resolve()
-    with ThreadingHTTPServer((host, port), handler(state, output, output_pack=output_pack, pins=pins)) as server:
-        print(f"Native modpack updater: http://{host}:{port}/ — {'read-only' if output is None else f'stage to {output}'}", flush=True)
+    return ThreadingHTTPServer((host, port), handler(state, output, output_pack=output_pack, pins=pins))
+
+
+def serve(state: UpdateInventory, output: Path | None, host: str, port: int, *, output_pack: bool = False,
+          pins: dict[str, str] | None = None) -> None:
+    with create_server(state, output, host, port, output_pack=output_pack, pins=pins) as server:
+        print(f"Native modpack updater: http://{host}:{server.server_port}/ — "
+              f"{'read-only' if output is None else f'stage to {output.resolve()}'}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
