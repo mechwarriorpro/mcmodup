@@ -19,7 +19,7 @@ from .classfiles import CLASS_LIMIT, DESCRIPTOR_CLASSES, LEGACY_MOD_ANNOTATION, 
 from .inputs import InputError, open_input
 from .port import _metadata
 from .runtime import InstanceRuntime, file_digest
-from .source_ports import MOD_ID, RESERVED, VERSION, _java_bin, require_jdk
+from .source_ports import MOD_ID, RESERVED, VERSION, _java_bin, require_jdk, safe_component
 
 
 PROVENANCE = "META-INF/mcmodup/executable-conversion.json"
@@ -222,6 +222,8 @@ def analyze(path: Path, version: str) -> ExecutableConversion:
                              f"limit {MAX_TOTAL:,} bytes and {MAX_CLASSES + 32:,} entries")
         if any(owner.startswith(_RESERVED) or "/" not in owner for owner in classes):
             raise InputError("the archive owns a reserved or unnamed Java package")
+        if any(not safe_component(part) for member in classes.values() for part in member.split("/")):
+            raise InputError("an original class cannot be materialized at a safe filesystem path")
         documents = []
         resources = set(files) - set(classes.values())
         if "META-INF/MANIFEST.MF" in resources:

@@ -5,14 +5,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from mcmodup.executable_conversion import analyze
+from mcmodup.executable_conversion import PROVENANCE, analyze
 from mcmodup.inputs import InputError
 from mcmodup.native_pack import inventory, plan, stage
 from mcmodup.runtime import InstanceRuntime
 from test_cli import run_cli
 from test_native_pack import native, setup_platform
 from test_pack import fixture_class, jar
-from test_recipe_conversion import RecipeClass, MOD, EVENTS
+from test_recipe_conversion import RecipeClass, MOD
 
 
 SERVER = "net/minecraft/server/MinecraftServer"
@@ -71,7 +71,9 @@ class ExecutableConversionTests(unittest.TestCase):
 
     def test_rejects_unknown_api_annotation_and_resources_without_output(self):
         for options, reason in (({"missing_api": True}, "unknownHook"), ({"invalid_handler": True}, "no executable bridge for handler"),
-                                ({"META-INF/services/loader.hook": "example"}, "no executable resource mapping")):
+                                ({"META-INF/services/loader.hook": "example"}, "no executable resource mapping"),
+                                ({"META-INF/MANIFEST.MF": "Manifest-Version: 1.0\nFMLAT: sample_at.cfg\n"}, "unsupported manifest hook or attribute 'FMLAT'"),
+                                ({"fixtures/CON.class": fixture_class("fixtures/CON")}, "safe filesystem path")):
             with self.subTest(options=options):
                 original = self.archive(**options)
                 before = original.read_bytes()
@@ -90,4 +92,13 @@ class ExecutableConversionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("with --original-only", result.stderr)
         state = inventory(self.source, self.target, original_only=True)
+        self.assertFalse(plan(state, [LABEL], output_pack=True).report["ready"])
+        with self.assertRaisesRegex(InputError, "separately from --allow-recipe-preview"):
+            inventory(self.source, self.target, original_only=True, allow_recipe_preview=True, allow_executable_preview=True)
+
+    def test_generated_executable_preview_is_not_a_replacement_provider(self):
+        self.archive()
+        native(self.target, "lib/Generated.jar", "multiclass", more={PROVENANCE: "{}"})
+        state = inventory(self.source, self.target)
+        self.assertNotIn("multiclass", state.providers)
         self.assertFalse(plan(state, [LABEL], output_pack=True).report["ready"])

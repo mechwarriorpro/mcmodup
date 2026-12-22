@@ -87,7 +87,7 @@ def main(root: Path) -> None:
             assert new == expected, (label, "NeoForge", new, expected)
             matches += len(expected)
     assert file_digest(modern_jar) == report["files"][0]["sha256"]
-    notice("Combat health, hit acceptance and config outcomes matched",
+    notice("Combat health and hit acceptance matched",
            f"{matches} real damage calls per runtime including cooldown, under default, both-enabled and pets-disabled configurations.")
 
 

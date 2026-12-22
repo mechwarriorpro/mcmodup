@@ -294,14 +294,22 @@ def main(argv: list[str] | None = None) -> int:
                 update = native_pack.plan(state, args.mod, output_pack=new_pack, pins=pins, include_native=args.include_native)
                 report = update.report
                 if report["ready"] and destination:
-                    output = native_pack.stage(update, destination)
-                    report = json.loads((output / native_pack.REPORT_NAME).read_text(encoding="utf-8"))
-                    report["output"] = str(output)
+                    try:
+                        output = native_pack.stage(update, destination)
+                    except (InputError, OSError) as exc:
+                        if report["mode"] != "automatic-executable-preview":
+                            raise
+                        # Offline analysis is a plan, not a promise that the installed target will link.
+                        report = report | {"ready": False, "staged": False, "files": [],
+                                           "problems": [f"{update.selected[0]!r}: executable staging failed: {exc}"]}
+                    else:
+                        report = json.loads((output / native_pack.REPORT_NAME).read_text(encoding="utf-8"))
+                        report["output"] = str(output)
                 if args.json:
                     print(json.dumps(report, indent=2))
                 else:
                     if report["mode"] in {"automatic-recipe-preview", "automatic-executable-preview"}:
-                        print("Automatic preview only: generated from the original archive, without full parity.")
+                        print("Automatic preview only: uses the original archive and does not establish full parity.")
                     for path, related in report["auto_addons"].items():
                         print(f"Add-on {path!r}: {related['reason']}")
                     for conflict in report["legacy_version_conflicts"]:

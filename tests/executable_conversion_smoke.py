@@ -22,8 +22,6 @@ from mcmodup.audit import ModMetadata
 from mcmodup.port import _metadata
 from mcmodup.classfiles import class_entries, read_class
 from mcmodup.executable_conversion import PROVENANCE
-from mcmodup.inputs import InputError
-from mcmodup.native_pack import inventory, plan, stage
 from mcmodup.runtime import file_digest
 
 
@@ -62,15 +60,12 @@ def reject_removed_java_member(root: Path, target: Path) -> None:
     fixture.init(VERSION)
     with ZipFile(archive, "w") as jar:
         jar.writestr(f"{fixture.name}.class", fixture.bytes())
-    update = plan(inventory(source, target, original_only=True, allow_executable_preview=True), [label], output_pack=True)
-    assert update.report["ready"], update.report["problems"]  # declaration is allowed, actual target linkage is not
     before = fingerprints(source, target)
-    try:
-        stage(update, output)
-    except InputError as error:
-        assert "Linked bytecode ABI check" in str(error) and "member missing on target java/lang/System#runFinalizersOnExit(Z)V" in str(error), str(error)
-    else:
-        raise AssertionError("Staged a removed Java API")
+    code, report = run("update-pack", source, "--target", target, "--original-only", "--allow-executable-preview",
+                       "--mod", label, "--output-pack", output)
+    assert code == 1 and not (report["ready"] or report["staged"] or report["files"]), report
+    problem, = report["problems"]
+    assert "Linked bytecode ABI check" in problem and "member missing on target java/lang/System#runFinalizersOnExit(Z)V" in problem, problem
     assert not output.exists() and fingerprints(source, target) == before
     notice("Target ABI negative", "A Java 8 member removed in Java 21 is rejected before writing any output.")
 

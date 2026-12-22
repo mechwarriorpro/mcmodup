@@ -31,11 +31,11 @@ python3 -m mcmodup update-pack LegacyPack --target NeoForgePack \
   --output-pack .mcmodup/RecipePreview --json
 ```
 
-`--original-only` excludes local replacements from both packs, so a successful stage must come from the selected original (`action: convert` in `update-report.json`). Without `--allow-recipe-preview` it will not stage a preview. See [eligibility, limitations, and the runtime checks](docs/native-pack-updates.md#preview-automatic-recipe-translation).
+`--original-only` excludes local replacements from both packs, so a successful stage must come from the selected original (`action: convert` in `update-report.json`). Use the recipe opt-in above only for data-only previews, or the separate executable opt-in for supported original code. See [eligibility, limitations, and the runtime checks](docs/native-pack-updates.md#preview-automatic-recipe-translation).
 
 ## Try automatic executable conversion from an original Forge mod
 
-For an isolated Forge 1.7.10 server mod using the supported lifecycle and player APIs, run `update-pack` with `--original-only --allow-executable-preview --output-pack NEW_DIR` against an installed NeoForge 21.1.267 server. This mode keeps the original Java classes and links their external calls to a shared bridge; it does not rebuild the mod from source or fetch a replacement. See the [command, runtime comparison, and limits](docs/executable-conversion.md). It is not yet a general full-parity converter.
+For an isolated Forge 1.7.10 server mod using the supported lifecycle, player, configuration, or damage APIs, run `update-pack` with `--original-only --allow-executable-preview --output-pack NEW_DIR` against an installed NeoForge 21.1.267 server. This mode keeps the original Java classes and links their external calls to a shared bridge; it does not rebuild the mod from source or fetch a replacement. See the [command, runtime comparison, and limits](docs/executable-conversion.md). It is not yet a general full-parity converter.
 
 ## Build native mods and add-ons from reviewed source
 
