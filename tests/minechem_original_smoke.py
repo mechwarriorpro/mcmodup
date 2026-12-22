@@ -42,7 +42,8 @@ def compile_probe(root: Path, server: Path, forge: Path, javac: str, *, final: b
                                                                  "LegacyMinechemMatter.java", "LegacyMinechemPlayerDecay.java", "LegacyMinechemMining.java",
                                                                  "LegacyMinechemCombat.java",
                                                                  "LegacyMinechemFluidAutomation.java", "LegacyMinechemOre.java",
-                                                                 "LegacyMinechemOreInterop.java", "LegacyMinechemPower394.java"))],
+                                                                 "LegacyMinechemOreInterop.java", "LegacyMinechemPower394.java",
+                                                                 "LegacyMinechemMachineRules394.java"))],
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     # Only the receiver needs a typed Item. javac sees shells for the obfuscated Minecraft
@@ -64,7 +65,13 @@ def compile_probe(root: Path, server: Path, forge: Path, javac: str, *, final: b
 
 
 POWER_TRACE = "release394-power-config.txt"
-POWER_CONFIG = """power {
+POWER_CONFIG = """general {
+    B:allowAutomation=false
+}
+blacklist {
+    B:decomposeFluidChemicals=false
+}
+power {
     B:enable=false
     I:costDecomposition=375
     I:costSythesisMultiplier=3
@@ -152,6 +159,14 @@ def original(root: Path, version: str, matter_only: bool = False, ore_disable: b
             note("Original .394 custom power config", text)
         assert actual == expected, f".394 power config differed from the pin: {sorted(actual.items() - expected.items())}"
         note("Pinned .394 custom power config", f"{len(expected)} configured machine rows re-observed")
+        path = server / "minechem-machine-settings.txt"
+        actual = dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines())
+        expected = observations("release394-machine-settings.txt")
+        if actual != expected or os.environ.get("MCMODUP_CAPTURE_CHEMISTRY") == "1":
+            capture(path, ".394 automation and fluid config")
+        delta = [key for key in sorted(actual.keys() | expected.keys()) if actual.get(key) != expected.get(key)]
+        assert not delta, f".394 machine setup observations changed ({len(delta)}): {delta[:8]}"
+        note("Pinned .394 machine settings", f"{len(actual)} sided-inventory and disabled-fluid rows re-observed")
         return
     trace = "final-ore-disabled" if ore_disable else ("release394-ore-interop" if version == "1.7.10" else "final-ore-interop")
     path = server / "minechem-ore-interop.txt"

@@ -2,6 +2,7 @@ package mcmodup.minechemoracle;
 
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +47,25 @@ final class LegacyMinechemSynthesis394 {
 
     static void surveyPower(Object world, boolean paid, String profile, Map<String, String> rows) throws Exception {
         new LegacyMinechemSynthesis394(world).tunedStone(paid, profile, rows);
+    }
+
+    static void surveyAutomation(Object world, Field automation, Map<String, String> rows) throws Exception {
+        LegacyMinechemSynthesis394 probe = new LegacyMinechemSynthesis394(world);
+        Object stone = LegacyMinechemMachineRules394.vanilla("stone");
+        Object journal = LegacyMinechemMachineRules394.local("journal", 0);
+        Object silicon = LegacyMinechemMachineRules394.local("element", 14);
+        Class<?> handler = Class.forName("minechem.tileentity.synthesis.SynthesisRecipeHandler");
+        Object rule = handler.getMethod("getRecipeFromOutput", probe.stack).invoke(handler.getField("instance").get(null), stone);
+        Object machine = probe.tunedInputs(rule, 1);
+        probe.charge(machine, (Integer) probe.recipe.getMethod("energyCost").invoke(rule));
+        probe.tick.invoke(machine);
+        for (boolean allow : new boolean[]{false, true}) {
+            automation.setBoolean(null, allow);
+            String key = allow ? "on_" : "off_";
+            LegacyMinechemMachineRules394.sides(key + "synthesizer_tube", machine, silicon, stone, rows);
+            LegacyMinechemMachineRules394.sides(key + "synthesizer_journal", machine, journal, journal, rows);
+        }
+        automation.setBoolean(null, true);
     }
 
     private void tunedStone(boolean paid, String profile, Map<String, String> rows) throws Exception {

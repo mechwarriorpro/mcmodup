@@ -12,31 +12,48 @@ final class LegacyMinechemPower394 {
 
     static String survey(Object world, int x, int y, int z) throws Exception {
         Class<?> settings = Class.forName("minechem.Settings");
-        Field enabled = settings.getField("powerUseEnabled");
+        Field enabled = settings.getField("powerUseEnabled"), automation = settings.getField("AllowAutomation");
         String[] keys = {"costDecomposition", "synthesisMultiplier", "fissionMultiplier", "fusionMultiplier", "energyPacketSize",
                 "maxDecomposerStorage", "maxSynthesizerStorage", "maxFissionStorage", "maxFusionStorage"};
         Map<String, String> rows = new TreeMap<String, String>();
         rows.put("boot_enabled", Boolean.toString(enabled.getBoolean(null)));
+        Map<String, String> machineRules = new TreeMap<String, String>();
+        boolean bootAutomation = automation.getBoolean(null);
+        machineRules.put("boot_automation", Boolean.toString(bootAutomation));
+        machineRules.put("boot_fluid_recipes", Boolean.toString(settings.getField("decomposeChemicalFluids").getBoolean(null)));
         for (String key : keys) rows.put(key, Integer.toString(settings.getField(key).getInt(null)));
         try {
+            // Keep the original power comparison independent of the item automation setting.
+            automation.setBoolean(null, true);
             for (boolean paid : new boolean[]{false, true}) {
                 enabled.setBoolean(null, paid);
                 String profile = paid ? "paid" : "free";
-                decomposer(world, x + (paid ? 1 : 0), y, z, paid, settings.getField("costDecomposition").getInt(null), profile, rows);
+                Object tile = decomposer(world, x + (paid ? 1 : 0), y, z, paid, settings.getField("costDecomposition").getInt(null), profile, rows);
                 LegacyMinechemSynthesis394.surveyPower(world, paid, profile, rows);
-                LegacyMinechemReactors.surveyPower(world, x, y, z + (paid ? 48 : 16), paid, profile, rows);
+                LegacyMinechemReactors.surveyPower(world, x, y, z + (paid ? 48 : 16), paid, profile, rows, machineRules);
+                if (paid) {
+                    LegacyMinechemSynthesis394.surveyAutomation(world, automation, machineRules);
+                    for (boolean allow : new boolean[]{false, true}) {
+                        automation.setBoolean(null, allow);
+                        LegacyMinechemMachineRules394.sides((allow ? "on" : "off") + "_decomposer", tile,
+                            LegacyMinechemMachineRules394.vanilla("iron_ingot"), LegacyMinechemMachineRules394.local("element", 26), machineRules);
+                    }
+                    LegacyMinechemMachineRules394.chemicalFluids(world, x + 4, y, z, machineRules);
+                }
             }
         } finally {
+            automation.setBoolean(null, bootAutomation);
             enabled.setBoolean(null, Boolean.parseBoolean(rows.get("boot_enabled")));
         }
         try (PrintWriter out = new PrintWriter("minechem-power-config.txt", "UTF-8")) {
             for (Map.Entry<String, String> row : rows.entrySet()) out.println(row.getKey() + "=" + row.getValue());
             if (out.checkError()) throw new AssertionError("Could not write original power measurements");
         }
-        return rows.size() + " .394 config, FE/RF intake and payment controls";
+        LegacyMinechemMachineRules394.write(machineRules);
+        return rows.size() + " .394 config, FE/RF intake and payment controls; " + machineRules.size() + " machine setup controls";
     }
 
-    private static void decomposer(Object world, int x, int y, int z, boolean paid, int cost, String profile, Map<String, String> rows) throws Exception {
+    private static Object decomposer(Object world, int x, int y, int z, boolean paid, int cost, String profile, Map<String, String> rows) throws Exception {
         Object block = Class.forName("minechem.MinechemBlocksGeneration").getField("decomposer").get(null);
         Class<?> w = Class.forName("net.minecraft.world.World"), stack = Class.forName("net.minecraft.item.ItemStack");
         w.getMethod("func_147449_b", int.class, int.class, int.class, Class.forName("net.minecraft.block.Block")).invoke(world, x, y, z, block);
@@ -58,6 +75,7 @@ final class LegacyMinechemPower394 {
         int count = result == null ? 0 : stack.getField("field_77994_a").getInt(result);
         int number = result == null ? 0 : (Integer) stack.getMethod("func_77960_j").invoke(result);
         rows.put(profile + "_decomposer_run", below + "/" + started + "/" + number + "/" + count + "/" + energy(machine));
+        return machine;
     }
 
     static int energy(Object machine) throws Exception { return (Integer) machine.getClass().getMethod("getEnergyStored").invoke(machine); }

@@ -1,6 +1,7 @@
 package mcmodup.minechemoracle;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
@@ -8,6 +9,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 /** Runs registered blueprints and assembled reactors in the exact Forge world. */
 final class LegacyMinechemReactors {
@@ -42,11 +44,12 @@ final class LegacyMinechemReactors {
         return new LegacyMinechemReactors(world, old).run(x, y, z);
     }
 
-    static void surveyPower(Object world, int x, int y, int z, boolean paid, String profile, java.util.Map<String, String> rows) throws Exception {
-        new LegacyMinechemReactors(world, false).runPower(x, y, z, paid, profile, rows);
+    static void surveyPower(Object world, int x, int y, int z, boolean paid, String profile, Map<String, String> rows,
+            Map<String, String> machineRules) throws Exception {
+        new LegacyMinechemReactors(world, false).runPower(x, y, z, paid, profile, rows, machineRules);
     }
 
-    private void runPower(int x, int y, int z, boolean paid, String profile, java.util.Map<String, String> rows) throws Exception {
+    private void runPower(int x, int y, int z, boolean paid, String profile, Map<String, String> rows, Map<String, String> machineRules) throws Exception {
         Integer[][][] split = layout(blueprints.getField("fission").get(null));
         Integer[][][] join = layout(blueprints.getField("fusion").get(null));
         // Build the actual shells and use the same facing as the default Forge replay.
@@ -91,6 +94,25 @@ final class LegacyMinechemReactors {
         if (fusionResult != null) expect(fusionResult, 2, 1, "Configured fusion of H + H");
         rows.put(profile + "_fusion_run", cost + "/" + zero + "/" + equal + "/" + (fusionResult != null) + "/" + energy(combiner));
         surveyWalls(x, y, z, splitter, profile, rows);
+        if (paid) {
+            Field automation = Class.forName("minechem.Settings").getField("AllowAutomation");
+            Object fissionWall = tile.invoke(world, x - 6, y, z + 2), fusionWall = tile.invoke(world, x + 4, y, z - 2);
+            Object loose = tile.invoke(world, x - 9, y, z + 4);
+            Object offered = chemical(9, 1);
+            try {
+                for (boolean allow : new boolean[]{false, true}) {
+                    automation.setBoolean(null, allow);
+                    String key = allow ? "on_" : "off_";
+                    LegacyMinechemMachineRules394.sides(key + "fission_core", splitter, offered, splitResult, machineRules);
+                    LegacyMinechemMachineRules394.sides(key + "fusion_core", combiner, offered, fusionResult, machineRules);
+                    LegacyMinechemMachineRules394.sides(key + "fission_wall", fissionWall, offered, splitResult, machineRules);
+                    LegacyMinechemMachineRules394.sides(key + "fusion_wall", fusionWall, offered, fusionResult, machineRules);
+                    LegacyMinechemMachineRules394.sides(key + "unlinked_wall", loose, offered, splitResult, machineRules);
+                }
+            } finally {
+                automation.setBoolean(null, true);
+            }
+        }
     }
 
     private void surveyWalls(int x, int y, int z, Object core, String profile,

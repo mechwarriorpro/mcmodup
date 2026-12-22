@@ -1,0 +1,1 @@
+# Exact .394 general.allowAutomation and blacklist.decomposeFluidChemicals replay.
