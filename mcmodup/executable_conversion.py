@@ -5,7 +5,7 @@ members, or select mod-specific rewrites. A whole archive either links against
 this profile or is declined. Successful linking is *not* parity verification.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -99,6 +99,7 @@ class ExecutableConversion:
     subscribers: tuple[str, ...]
     documents: tuple[str, ...]
     unbound_metadata_ids: tuple[str, ...] = ()
+    target_abi_checked: bool = False
 
     @property
     def filename(self) -> str:
@@ -113,7 +114,8 @@ class ExecutableConversion:
                 "source_sha256": self.source_sha256, "entrypoint": self.entrypoint, "original_classes": list(self.classes),
                 "lifecycle_handlers": list(self.lifecycle), "event_subscribers": list(self.subscribers),
                 "bridged_members": list(self.bindings), "unbound_metadata_ids": list(self.unbound_metadata_ids),
-                "verification": "closed-archive-api-allowlist", "preview": True, "parity_verified": False,
+                "verification": "offline-target-abi" if self.target_abi_checked else "closed-archive-api-allowlist",
+                "preview": True, "parity_verified": False,
                 "limitations": ["Only the listed Forge 1.7.10 server ABI is implemented, not the general Forge API.",
                                 "NeoForge common setup supplies the three FML setup phases for isolated mods; ordering with other mods is not verified.",
                                 "The legacy server player list is a read-only snapshot. Java, configuration, client and save behavior are not verified by staging."]}
@@ -257,8 +259,11 @@ def analyze(path: Path, version: str) -> ExecutableConversion:
 
 def _tool(command: list[str], cwd: Path, description: str) -> None:
     try:
+        env = os.environ.copy()
+        for option in ("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVAC_OPTIONS", "CLASSPATH"):
+            env.pop(option, None)
         result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, errors="replace", timeout=90)
+                                text=True, errors="replace", timeout=90, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         raise InputError(f"{description} failed: {exc}") from exc
     if result.returncode:
@@ -292,11 +297,13 @@ def _check_bridge(classes: Path, namespace: str) -> None:
 def build(conversion: ExecutableConversion, original: Path, target: Path, runtime: InstanceRuntime, scratch: Path) -> Path:
     if runtime.layout != "neoforge-server":
         raise InputError("executable previews use the libraries of a stock NeoForge dedicated server installation")
+    if os.pathsep in str(target) or os.pathsep in str(scratch):
+        raise InputError("Executable conversion paths cannot contain the Java classpath separator")
     java = require_jdk()
     if file_digest(original) != conversion.source_sha256:
         raise InputError("original archive changed before relinking")
-    library_paths = [target / path for path in runtime.files if path.endswith(".jar")]
-    library_paths.sort(key=lambda path: (not path.name.endswith("-server.jar"), path.name))
+    # The raw SRG game JAR is an installer/patch input, not an alternative to the patched runtime.
+    library_paths = sorted(target / path for path in runtime.files if path.endswith(".jar") and not path.endswith("-srg.jar"))
     asm_paths = [path for path in library_paths if path.is_relative_to(target / "libraries/org/ow2/asm")]
     if not any(path.name.startswith("asm-commons-") for path in asm_paths):
         raise InputError("stock target's ASM commons library is missing from the server installation")
@@ -339,10 +346,15 @@ public final class Entrypoint {{
     _tool([_java_bin("javac"), "--release", "21", "-proc:none", "-encoding", "UTF-8", "-cp", os.pathsep.join(map(str, library_paths)),
            "-d", str(classes_dir), str(bridge), str(entry)], scratch, "NeoForge bridge compilation")
     _check_bridge(classes_dir, bridge_path)
+    verifier = scratch / "Verify.java"
+    verifier.write_bytes((TEMPLATES / "Verify.java").read_bytes())
+    _tool([java, "-Xmx256m", "-cp", os.pathsep.join(map(str, asm_paths)), str(verifier), str(classes_dir), bridge_path,
+           *map(str, library_paths)], scratch, "Linked bytecode ABI check")
     meta = ModMetadata("", description=conversion.description, authors=conversion.authors)
     metadata = _metadata(meta, conversion.mod_id, conversion.name, conversion.version, conversion.license)
     resources["META-INF/neoforge.mods.toml"] = metadata.replace(f"[{NEOFORGE_VERSION},21.2)", f"[{NEOFORGE_VERSION}]").encode("utf-8")
-    resources[PROVENANCE] = (json.dumps(conversion.report(), indent=2, sort_keys=True) + "\n").encode("utf-8")
+    linked = replace(conversion, target_abi_checked=True)
+    resources[PROVENANCE] = (json.dumps(linked.report(), indent=2, sort_keys=True) + "\n").encode("utf-8")
     resources.update({path.relative_to(classes_dir).as_posix(): path.read_bytes() for path in classes_dir.rglob("*.class")})
     out = scratch / conversion.filename
     with ZipFile(out, "w") as jar:

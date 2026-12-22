@@ -16,11 +16,14 @@ from zipfile import ZipFile
 from legacy_recipe_fixture import prepare, legacy_command, run_server
 from recipe_conversion_smoke import FIXTURES, compile_probe, notice
 from updater_sample import fingerprints, run
+from test_recipe_conversion import RecipeClass
 
 from mcmodup.audit import ModMetadata
 from mcmodup.port import _metadata
 from mcmodup.classfiles import class_entries, read_class
 from mcmodup.executable_conversion import PROVENANCE
+from mcmodup.inputs import InputError
+from mcmodup.native_pack import inventory, plan, stage
 from mcmodup.runtime import file_digest
 
 
@@ -47,6 +50,31 @@ def no_unsupported_output(root: Path, target: Path) -> None:
         notice(f"No Minechem output ({len(selection)} original(s))", " ".join(report["problems"])[:1200])
 
 
+def reject_removed_java_member(root: Path, target: Path) -> None:
+    """Valid historical bytecode with a Java 8 member removed before the target JDK."""
+    source, output = root / "removed-member", root / "no-removed-member-output"
+    label = "mods/RemovedJvmApi.jar"
+    archive = source / label
+    archive.parent.mkdir(parents=True)
+    fixture = RecipeClass("RemovedJvmApi", source_version=VERSION)
+    fixture.opcode(0x03)  # iconst_0
+    fixture.call(0xB8, "java/lang/System", "runFinalizersOnExit", "(Z)V")
+    fixture.init(VERSION)
+    with ZipFile(archive, "w") as jar:
+        jar.writestr(f"{fixture.name}.class", fixture.bytes())
+    update = plan(inventory(source, target, original_only=True, allow_executable_preview=True), [label], output_pack=True)
+    assert update.report["ready"], update.report["problems"]  # declaration is allowed, actual target linkage is not
+    before = fingerprints(source, target)
+    try:
+        stage(update, output)
+    except InputError as error:
+        assert "Linked bytecode ABI check" in str(error) and "member missing on target java/lang/System#runFinalizersOnExit(Z)V" in str(error), str(error)
+    else:
+        raise AssertionError("Staged a removed Java API")
+    assert not output.exists() and fingerprints(source, target) == before
+    notice("Target ABI negative", "A Java 8 member removed in Java 21 is rejected before writing any output.")
+
+
 def convert(root: Path) -> tuple[Path, dict]:
     source, target, staged = root / "source", root / "target", root / "staged"
     label = f"mods/{ORIGINAL}"
@@ -64,6 +92,7 @@ def convert(root: Path) -> tuple[Path, dict]:
     output = staged / artifact["file"]
     assert list((staged / "mods").iterdir()) == [output] and file_digest(output) == artifact["sha256"]
     assert artifact["conversion"]["source_sha256"] == before[source / label]
+    assert artifact["conversion"]["verification"] == "offline-target-abi"
     assert not (staged / CONFIG).exists() and not (staged / "eula.txt").exists()
     with ZipFile(source / label) as old, ZipFile(output) as new:
         original_classes = class_entries(old.namelist())
@@ -79,6 +108,7 @@ def convert(root: Path) -> tuple[Path, dict]:
     assert fingerprints(source, target) == before
     notice("Executable original converted", f"{len(original_classes)} original classes relinked. SHA-256 {artifact['sha256']}.")
     no_unsupported_output(root, target)
+    reject_removed_java_member(root, target)
     return staged, report
 
 

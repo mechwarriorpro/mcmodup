@@ -1041,7 +1041,7 @@ def stage(update: UpdatePlan, output: Path) -> Path:
                 if (verified is None or not verified.partial or not verified.target_evidence or verified.ids != candidate.ids or
                         verified.dependencies or not candidate.classes <= verified.classes):
                     raise InputError("Executable output did not match its planned NeoForge metadata or original class inventory.")
-                built = replace(verified, conversion=candidate.conversion)
+                built = replace(verified, conversion=replace(candidate.conversion, target_abi_checked=True))
                 _write_stage(replace(update, mods=[built if mod is candidate else mod for mod in update.mods]), output)
             else:
                 _write_stage(_materialize(update, scratch), output)
