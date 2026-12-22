@@ -302,8 +302,16 @@ def build(conversion: ExecutableConversion, original: Path, target: Path, runtim
     java = require_jdk()
     if file_digest(original) != conversion.source_sha256:
         raise InputError("original archive changed before relinking")
-    # The raw SRG game JAR is an installer/patch input, not an alternative to the patched runtime.
-    library_paths = sorted(target / path for path in runtime.files if path.endswith(".jar") and not path.endswith("-srg.jar"))
+    # The stock server overlays NeoForge's sparse patched classes over the renamed
+    # vanilla class JAR; the extra JAR contributes only resources to that module.
+    paths = [target / path for path in runtime.files if path.endswith(".jar")]
+    vanilla_dir = target / "libraries/net/minecraft/server"
+    vanilla = [path for path in paths if path.is_relative_to(vanilla_dir) and path.name.endswith("-srg.jar")]
+    patched = target / f"libraries/net/neoforged/neoforge/{NEOFORGE_VERSION}/neoforge-{NEOFORGE_VERSION}-server.jar"
+    if len(vanilla) != 1 or patched not in paths:
+        raise InputError("Executable conversion needs one stock game JAR and its exact NeoForge server overlay")
+    other = sorted(path for path in paths if not path.is_relative_to(vanilla_dir) and path != patched)
+    library_paths = [patched, vanilla[0], *other]
     asm_paths = [path for path in library_paths if path.is_relative_to(target / "libraries/org/ow2/asm")]
     if not any(path.name.startswith("asm-commons-") for path in asm_paths):
         raise InputError("stock target's ASM commons library is missing from the server installation")

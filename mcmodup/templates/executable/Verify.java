@@ -56,11 +56,16 @@ final class Verify extends ClassVisitor {
                 if (stream != null) return new ClassReader(stream);
             }
             ClassReader result = null;
-            for (JarFile jar : jars) {
+            boolean fromPatch = false;
+            for (int i = 0; i < jars.size(); i++) {
+                final JarFile jar = jars.get(i);
                 final var entry = jar.getJarEntry(member);
                 if (entry == null) continue;
+                // The caller passes the stock sparse overlay, then the vanilla game JAR.
+                if (i == 1 && fromPatch && name.startsWith("net/minecraft/")) continue;
                 if (result != null) throw new IllegalArgumentException("ambiguous target platform class " + name);
                 try (InputStream stream = jar.getInputStream(entry)) { result = new ClassReader(stream); }
+                fromPatch = i == 0;
             }
             return result;
         }
