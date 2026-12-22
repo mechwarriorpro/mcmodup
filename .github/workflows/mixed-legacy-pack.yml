@@ -12,6 +12,11 @@ on:
         description: Test the automatic updater only; skip native controls, source builds, and Connector
         type: boolean
         default: false
+      automatic_backend:
+        description: Backend to test when automatic_only is selected
+        type: choice
+        options: [recipe, executable]
+        default: recipe
   push:
     paths:
       - '.github/workflows/mixed-legacy-pack.yml'
@@ -109,8 +114,24 @@ jobs:
           # Paired originals from FTB's Monster 1.1.2 manifest (pack 66, version 194).
           download 'legacy/mods/1.6.4/GeoStrata 1.6 v23b.zip' https://dist.modpacks.ch/Reika/GeoStrata/Gamma/a4c4318549d1ac6de878c5dce95ac9fa3f55dbb6 sha256sum afd68aa6ca1222a0f53ee25323c18bd3c2473c346a15345b216c9ef1042a0414 1138465
           download 'legacy/mods/1.6.4/DragonAPI 1.6 v23b.zip' https://dist.modpacks.ch/Reika/DragonAPI/release/2dbd889f480fe39c094575c8045b4f4652a33aa3 sha256sum bf30330e9ada3efa3810747ac3ed096cd7ada35371dd8554a357a36c8703c86f 1209419
+      - name: Try the eight exact originals with the executable backend
+        if: ${{ inputs.automatic_only && inputs.automatic_backend == 'executable' }}
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/mixed-legacy-pack"
+          mkdir -p "$root/legacy/bin"
+          cd "$root/legacy/bin"
+          download() {
+            curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+              --retry 2 --max-time 100 --max-filesize 12000000 --output "$1" "$2"
+            printf '%s  %s\n' "$3" "$1" | sha1sum --check
+          }
+          download minecraft.jar https://piston-data.mojang.com/v1/objects/e80d9b3bf5085002218d4be59e668bac718abbc6/client.jar e80d9b3bf5085002218d4be59e668bac718abbc6
+          download modpack.jar https://maven.minecraftforge.net/net/minecraftforge/forge/1.7.10-10.13.4.1614-1.7.10/forge-1.7.10-10.13.4.1614-1.7.10-universal.jar 25fd97f72beca728112256938e03e8105b1b78cc
+          cd "$GITHUB_WORKSPACE"
+          python -m mixed_legacy_pack_smoke "$root" executable-only
       - name: Try all eight originals separately and together without ports or replacements
-        if: ${{ inputs.automatic_only || inputs.connector_oracle == '' || inputs.connector_oracle == 'none' }}
+        if: ${{ (!inputs.automatic_only || inputs.automatic_backend != 'executable') && (inputs.automatic_only || inputs.connector_oracle == '' || inputs.connector_oracle == 'none') }}
         run: python -m mixed_legacy_pack_smoke "$RUNNER_TEMP/mixed-legacy-pack" original-only
       - name: Fetch native controls for the separate staging regressions
         if: ${{ !inputs.automatic_only }}

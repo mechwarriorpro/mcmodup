@@ -118,9 +118,12 @@ def prepare_voltz(root: Path) -> None:
             (root / "legacy/mods/1.6.4" / Path(member).name).write_bytes(pack.read(member))
 
 
-def original_only(root: Path) -> None:
+def original_only(root: Path, *, executable: bool = False) -> None:
     source, target = root / "legacy", root / "target"
     assert not list((target / "mods").iterdir()) and not (target / "lib").exists(), "Test needs the stock target, without any controls"
+    if executable:
+        assert file_digest(source / "bin/minecraft.jar", "sha1") == "e80d9b3bf5085002218d4be59e668bac718abbc6"
+        assert file_digest(source / "bin/modpack.jar", "sha1") == "25fd97f72beca728112256938e03e8105b1b78cc"
     prepare_voltz(root)
     before = fingerprints(source, target)
     for original in ORIGINALS:
@@ -132,6 +135,8 @@ def original_only(root: Path) -> None:
             path = isolated / original.label
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / original.label, path)
+        if executable:
+            shutil.copytree(source / "bin", isolated / "bin")
         return isolated
 
     def attempt(name: str, pack: Path, selected: tuple[Original, ...]) -> tuple[dict, list[str]]:
@@ -139,9 +144,9 @@ def original_only(root: Path) -> None:
         command = ["update-pack", pack, "--target", target, "--original-only"]
         for label in labels:
             command.extend(("--mod", label))
-        for preview in (False, True):
-            out = root / "original-only-output" / f"{name}-{'preview' if preview else 'default'}"
-            code, report = run(*command, "--output-pack", out, *(["--allow-recipe-preview"] if preview else []))
+        for backend in (("executable",) if executable else ("default", "recipe")):
+            out = root / "original-only-output" / f"{name}-{backend}"
+            code, report = run(*command, "--output-pack", out, *([f"--allow-{backend}-preview"] if backend != "default" else []))
             assert code == 1 and not report["ready"] and not out.exists(), report
             assert report["original_only"] and report["mode"] == "original-only", report
             assert report["selected"] == labels and report["neoforge"] == "21.1.267", report
@@ -149,19 +154,30 @@ def original_only(root: Path) -> None:
             assert not (report["include_native"] or report["files"] or report["native_builds"] or report["connector_required"]), report
             assert not (report.get("staged") or report["parity_verified"] or report["gameplay_verified"]), report
             assert all(report["legacy_archive_sha256"][original.label] == original.sha256 for original in selected), report
-            reasons = [next((reason.split(": recipe preview blocked: ", 1)[1] for reason in report["problems"]
-                             if reason.startswith(f"{original.label!r}: recipe preview blocked: Indexed ")), "")
-                       for original in selected]
-            assert all(reasons), report["problems"]
+            reasons = []
+            for original in selected:
+                prefix = f"{original.label!r}: {backend} preview blocked: "
+                reasons.append(next((problem[len(prefix):] for problem in report["problems"] if problem.startswith(prefix)), ""))
+            if backend == "recipe":
+                assert all(reason.startswith("Indexed ") for reason in reasons), report["problems"]
+            if backend == "executable":
+                for original, reason in zip(selected, reasons, strict=True):
+                    assert reason and "exact original Minecraft version" not in reason, (original, reason)
+                    if original.minecraft != "1.7.10":
+                        assert "only Forge 1.7.10" in reason, (original, reason)
+                    elif original == ORIGINALS[1]:
+                        assert "FMLAT" in reason, (original, reason)
         return report, reasons
 
+    modes = "Executable preview enabled" if executable else "With and without recipe preview opt-in"
     lines = ["## Automatic updater: exact originals and empty NeoForge 21.1.267", "",
-             "| Original (tested on its own) | Result with and without recipe preview opt-in |", "| --- | --- |"]
+             f"| Original (tested on its own) | {modes} |", "| --- | --- |"]
     for i, original in enumerate(ORIGINALS, 1):
         name, selected = f"original-{i}", (original,)
         pack = isolate(name, selected)
+        pack_before = fingerprints(pack)
         report, [reason] = attempt(name, pack, selected)
-        assert not report["auto_addons"] and fingerprints(pack) == {pack / original.label: original.sha256}
+        assert not report["auto_addons"] and fingerprints(pack) == pack_before
         note(f"{original.name} {original.minecraft} automatic updater", f"Blocked; no JAR written. {reason}")
         lines.append(f"| `{original.filename}` | Blocked (exit 1, no files). {reason} |")
 
@@ -170,7 +186,7 @@ def original_only(root: Path) -> None:
         report, _ = attempt(name, pack, selected)
         conflict, = [row for row in report["legacy_selection_conflicts"] if row["id"] == "minechem"]
         assert {row["archive"] for row in conflict["archives"]} == {original.label for original in ORIGINALS[:2]}, conflict
-        note(f"{name} original-only selection", "Blocked in both modes; distinct originals share the minechem mod ID. No JAR written.")
+        note(f"{name} original-only selection", "Blocked; distinct originals share the minechem mod ID. No JAR written.")
     assert fingerprints(source, target) == before and not (root / "original-only-output").exists()
     summary([*lines, "", "**0 of 8 isolated originals produced a JAR.** Both Minechem releases together and all eight as a pack were also blocked, "
              "without modifying either input. No native control, source manifest, or Connector was used.", ""])
@@ -287,10 +303,13 @@ neoForge.runs.create('gameTestServer') {{
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scratch", type=Path)
-    parser.add_argument("check", choices=("original-only", "originals", "control"))
+    parser.add_argument("check", choices=("original-only", "executable-only", "originals", "control"))
     args = parser.parse_args()
     try:
-        {"original-only": original_only, "originals": originals, "control": control}[args.check](args.scratch.resolve())
+        if args.check == "executable-only":
+            original_only(args.scratch.resolve(), executable=True)
+        else:
+            {"original-only": original_only, "originals": originals, "control": control}[args.check](args.scratch.resolve())
     except Exception:
         if os.environ.get("GITHUB_ACTIONS") == "true":
             note(f"Mixed legacy pack check failed ({args.check})", traceback.format_exc()[-5000:], level="error")

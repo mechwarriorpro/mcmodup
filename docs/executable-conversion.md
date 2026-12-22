@@ -16,6 +16,10 @@ The output report distinguishes `automatic-executable-preview` from the classles
 
 The [executable workflow](../.github/workflows/executable-conversion.yml) downloads the exact published [Sleeping Server Stopper 4.1.0](https://github.com/MadaHaz/SleepingServerStopper/releases/tag/v4.1.0) Forge 1.7.10 JAR. The [first successful run](https://github.com/mechwarriorpro/mcmodup/actions/runs/51041040824) relinked all eight original classes and compared the unmodified original on Forge with the generated JAR on stock NeoForge. Both read a zero-minute setting, rewrote it to one minute, and shut down cleanly on their own after the idle countdown. Neither runtime had a test probe or a modern replacement during that check.
 
+The [follow-up run](https://github.com/mechwarriorpro/mcmodup/actions/runs/51041770607) measured 60.0 seconds from countdown to shutdown on both. With startup shutdown disabled, test-only Forge and NeoForge probes dispatched matched player events: two joins and a non-last logout did not start a timer, the last logout armed it, a rejoin cancelled it, and another last logout rearmed it. This tests the event path with controlled player lists, not a networked client. The generated JAR was not modified between the runs.
+
+In the same follow-up run, both exact Minechem originals were declined with no output, individually and together. FINAL targets Forge 1.6.4, outside this profile; .394 declares a legacy `FMLAT` access transformer, which is not translated. Combining both also requires distinct mod, class and registry namespaces.
+
 ## What is still needed for full parity
 
 The linker is infrastructure for preserving behavior, not a complete legacy runtime. In this profile, registries, modded blocks and items, block entity ticks and persistence, client rendering, GUIs, custom networking, dependencies and coremods are not implemented. The old mutable player list is exposed as a read-only snapshot; legacy setup phases execute during NeoForge common setup. These choices are not verified equivalents for arbitrary mods. Minechem does not convert with this profile.
