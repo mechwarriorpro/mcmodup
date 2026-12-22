@@ -218,10 +218,54 @@ neoForge.runs.create('gameTestServer') {{
         **thermal_rooms,
         **platform_rooms,
     })
-    run = subprocess.run(["./gradlew", "--no-daemon", "--console=plain", "runGameTestServer"],
-                         cwd=project, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=420)
     # Keep the exact count tied to the probe sources installed into this run.
     count = sum((source.decode("utf-8") if isinstance(source, bytes) else source).count("@GameTest(") for name, source in (tests | terrain).items() if name.endswith(".java"))
+    _run_game_tests(project, "runGameTestServer", count)
+    return count
+
+
+def check_standalone_crafting(project: Path, final: Path, release_394: Path) -> None:
+    """Use distinct mods/ directories so .394's non-paired recipe conditions run on NeoForge."""
+    package = "mcmodup.craftcheck"
+    gradle = _build_gradle("mcmodup_craftcheck", package, "1.0.0")
+    files = {
+        "settings.gradle": "rootProject.name = 'minechem-crafting-check'\n",
+        "gradle.properties": "org.gradle.jvmargs=-Xmx2G\n",
+        "src/main/resources/META-INF/neoforge.mods.toml": _metadata(
+            ModMetadata(""), "mcmodup_craftcheck", "Standalone Minechem crafting checks", "1.0.0", "Unlicense"),
+    }
+    runs = []
+    for suffix, profile, jar in (("Final", FINAL, final), ("394", RELEASE_394, release_394)):
+        namespace = profile.namespace
+        prepaid = profile == RELEASE_394
+        test_namespace = f"mcmodup_craftcheck_{suffix.lower()}"
+        with zipfile.ZipFile(jar) as archive:
+            assert PROVENANCE not in archive.namelist(), f"Expected an exact standalone conversion: {jar}"
+            catalog = json.loads(archive.read(f"data/{namespace}/mcmodup/catalog.json"))
+        assert catalog["source_sha256"] == (RELEASE_394_SHA256 if prepaid else FINAL_LEGACY_SHA256)
+        ids = minechem_final_synthesis.chemical_ids(namespace, minechem_final_synthesis.entries_from_catalog(catalog))
+        name = minechem_crafting.check_name(prepaid)
+        files[f"src/main/java/mcmodup/craftcheck/{name}.java"] = minechem_crafting.checks(
+            package, test_namespace, namespace, ids, prepaid=prepaid, reactors=False)
+        files[f"src/main/resources/data/{test_namespace}/structure/test_room.nbt"] = empty_test_structure(5)
+        directory = f"run-{suffix.lower()}"
+        files[f"{directory}/mods/{namespace}.jar"] = jar.read_bytes()
+        runs.append(f"runGameTestServer{suffix}")
+        gradle += f"""
+neoForge.runs.create('gameTestServer{suffix}') {{
+    type = 'gameTestServer'
+    gameDirectory = project.file('{directory}')
+    systemProperty 'neoforge.enabledGameTestNamespaces', '{test_namespace}'
+}}
+"""
+    write_workspace(project, {**files, "build.gradle": gradle})
+    for task in runs:
+        _run_game_tests(project, task, 1)
+
+
+def _run_game_tests(project: Path, task: str, count: int) -> None:
+    run = subprocess.run(["./gradlew", "--no-daemon", "--console=plain", task], cwd=project, text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=420)
     if run.returncode or f"All {count} required tests passed" not in run.stdout:
         log = run.stdout.splitlines()
         failures = [line for line in log if any(word in line for word in (" failed at ", "Failed test cases:", "AssertionError:"))]
@@ -231,7 +275,6 @@ neoForge.runs.create('gameTestServer') {{
                       and any(f"{mod}:" in line for mod in ("minechem_chemistry", "minechem_chemistry_394", "geostrata_rocks", "thaumcraft_aspects", "atomic_thermometer", "icbm_glass_plate"))]
     if parsing_errors:
         raise AssertionError("Generated recipe errors:\n" + "\n".join(parsing_errors[:5]))
-    return count
 
 
 if __name__ == "__main__":
@@ -243,12 +286,19 @@ if __name__ == "__main__":
     cli.add_argument("--minechem-394", type=Path, help="also load the isolated .394 partial JAR with the exact FINAL-based build")
     cli.add_argument("--multipart-control", nargs=2, type=Path, metavar=("MULTIPART", "CCL"),
                      help="run the native cover control in the same world, using the two pinned production JARs")
+    cli.add_argument("--standalone-crafting", action="store_true", help="check crafting in two isolated boots of the FINAL and .394 JARs")
     args = cli.parse_args()
     if args.multipart_control and not args.minechem_394:
         cli.error("--multipart-control requires --minechem-394")
     with tempfile.TemporaryDirectory(prefix="mcmodup-smoke-") as scratch:
-        check_recipes_in_game(Path(scratch) / "smoke", args.jars, minechem_394=args.minechem_394,
-                              multipart_control=args.multipart_control)
+        project = Path(scratch) / "smoke"
+        if args.standalone_crafting:
+            if args.minechem_394:
+                cli.error("pass the .394 JAR as the second positional JAR for --standalone-crafting")
+            check_standalone_crafting(project, *args.jars)
+            print("::notice title=Standalone Minechem crafting passed::Two isolated NeoForge boots each matched all 11 original survival grids.")
+            raise SystemExit(0)
+        check_recipes_in_game(project, args.jars, minechem_394=args.minechem_394, multipart_control=args.multipart_control)
     if args.multipart_control:
         print("::notice title=Unchanged native control passed with the paired previews::Pinned CB Multipart and CodeChickenLib "
               "crafted and serialized native stone covers in the same NeoForge server as both Minechem previews.")

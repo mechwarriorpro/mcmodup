@@ -41,12 +41,14 @@ public final class @CLASS@ {
                 test.assertTrue(!stack.isEmpty(), "Missing crafting ingredient " + id);
                 return stack;
             }).toList();
-            var grid = CraftingInput.of(Integer.parseInt(active[3]), Integer.parseInt(active[4]), cells);
+            // As in the crafting menu, strip empty borders (the .394 tube starts with a blank row).
+            var grid = CraftingInput.ofPositioned(Integer.parseInt(active[3]), Integer.parseInt(active[4]), cells).input();
             var key = ResourceLocation.fromNamespaceAndPath(NS, active[0]);
-            var match = manager.getRecipeFor(RecipeType.CRAFTING, grid, level);
-            test.assertTrue(match.isPresent(), "No survival craft for " + key);
-            var found = match.orElseThrow();
-            test.assertTrue(found.id().equals(key), "Recipe collision: " + found.id() + " took the grid for " + key);
+            var matches = manager.getAllRecipesFor(RecipeType.CRAFTING).stream()
+                .filter(recipe -> recipe.value().matches(grid, level)).toList();
+            test.assertTrue(matches.size() == 1 && matches.getFirst().id().equals(key),
+                "Expected only " + key + " for the grid, got " + matches.stream().map(recipe -> recipe.id().toString()).sorted().toList());
+            var found = matches.getFirst();
             var output = found.value().assemble(grid, level.registryAccess());
             test.assertTrue(BuiltInRegistries.ITEM.getKey(output.getItem()).toString().equals(active[1]) && output.getCount() == Integer.parseInt(active[2]),
                 "Wrong release, item or batch count for " + key + ": " + output);

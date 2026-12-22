@@ -219,7 +219,8 @@ def _recipe(original: Path, profile: Profile, checksum: str, output: Path) -> di
 tasks.named('compileJava') {{ classpath += files('src/main/resources') }}
 tasks.named('jar') {{
     archiveFileName = '{artifact}'
-    exclude '{tests}.class', '{java_root}/Release394Checks*.class', '{java_root}/Synthesis394Checks*.class', '{java_root}/Sided394Checks*.class', '{java_root}/JournalCloneChecks*.class', '{java_root}/FinalWaterChecks*.class', '{java_root}/SynthesisFinalChecks*.class', '{java_root}/ReactorChecks*.class', '{java_root}/ChemistryGameplayChecks*.class', '{java_root}/PolytoolChecks*.class', '{java_root}/MatterChecks*.class', '{java_root}/UraniumOreChecks*.class', 'data/{namespace}/structure/*.nbt'
+    // Verification classes (including nested records) run from the source output, not the production JAR.
+    exclude '{java_root}/*Checks*.class', 'data/{namespace}/structure/*.nbt'
 }}
 neoForge.runs.create('gameTestServer') {{
     type = 'gameTestServer'
