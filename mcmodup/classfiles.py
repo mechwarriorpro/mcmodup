@@ -334,7 +334,7 @@ def _initializer(code_attr: memoryview, pool: _Pool) -> tuple[Instruction, ...]:
 
 
 def read_class(data: bytes, *, collect_references: bool = True, capture_initializer: bool = False,
-               capture_program: bool = False) -> ClassFile:
+               capture_program: bool = False, capture_annotations: bool = False) -> ClassFile:
     reader = _Reader(data)
     if reader.u4() != 0xCAFEBABE:
         raise InputError("not a JVM class file")
@@ -359,8 +359,9 @@ def read_class(data: bytes, *, collect_references: bool = True, capture_initiali
         for _ in range(reader.u2()):
             flags, name, descriptor = reader.u2(), pool.utf(reader.u2()), pool.utf(reader.u2())
             key = name, descriptor
-            if capture_program and (key in members or not (METHOD_DESCRIPTOR if table == "methods" else FIELD_DESCRIPTOR).fullmatch(descriptor)):
-                raise InputError(f"invalid or duplicate recipe class member {name}{descriptor}")
+            if (capture_program or capture_annotations) and (
+                    key in members or not (METHOD_DESCRIPTOR if table == "methods" else FIELD_DESCRIPTOR).fullmatch(descriptor)):
+                raise InputError(f"invalid or duplicate class member {name}{descriptor}")
             members[key] = flags
             for _ in range(reader.u2()):
                 attribute = pool.utf(reader.u2())
@@ -370,6 +371,10 @@ def read_class(data: bytes, *, collect_references: bool = True, capture_initiali
                         raise InputError("multiple class initializers")
                     initializer = _initializer(payload, pool)
                 if not capture_program:
+                    if capture_annotations and attribute == "RuntimeVisibleAnnotations":
+                        if key in member_annotations:
+                            raise InputError("duplicate class member annotations")
+                        member_annotations[key] = _annotations(payload, pool)
                     continue
                 if table == "methods" and attribute == "Code" and key not in code:
                     try:
@@ -390,6 +395,10 @@ def read_class(data: bytes, *, collect_references: bool = True, capture_initiali
                 annotations = _annotations(payload, pool)
             elif name not in {"SourceFile", "InnerClasses"}:
                 raise InputError(f"unsupported or duplicate recipe class attribute {name!r}")
+        elif capture_annotations and name == "RuntimeVisibleAnnotations":
+            if annotations is not None:
+                raise InputError("duplicate class annotations")
+            annotations = _annotations(payload, pool)
         if collect_references and name in {"RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations"}:
             for annotation in _annotations(payload, pool):
                 if annotation.descriptor == LEGACY_MOD_ANNOTATION:

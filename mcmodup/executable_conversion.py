@@ -1,0 +1,322 @@
+"""Relink complete Forge archives to a bounded, implemented server API bridge.
+
+The updater does not execute the original, decompile it, synthesize missing
+members, or select mod-specific rewrites. A whole archive either links against
+this profile or is declined. Successful linking is *not* parity verification.
+"""
+
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+from . import MINECRAFT_VERSION, NEOFORGE_VERSION
+from .audit import ModMetadata, _read_metadata
+from .classfiles import CLASS_LIMIT, DESCRIPTOR_CLASSES, LEGACY_MOD_ANNOTATION, Symbol, class_entries, read_class
+from .inputs import InputError, open_input
+from .port import _metadata
+from .runtime import InstanceRuntime, file_digest
+from .source_ports import MOD_ID, RESERVED, VERSION, _java_bin, require_jdk
+
+
+PROVENANCE = "META-INF/mcmodup/executable-conversion.json"
+PROFILE = "forge1710-server-events-v1"
+SOURCE_VERSION = "1.7.10"
+TEMPLATES = Path(__file__).with_name("templates") / "executable"
+MAX_TOTAL = 16 * 1024 * 1024
+MAX_CLASSES = 256
+_FML = "cpw/mods/fml/common/"
+_EVENT = _FML + "event/"
+_PLAYER_EVENT = _FML + "gameevent/PlayerEvent"
+_SERVER = "net/minecraft/server/MinecraftServer"
+_MANAGER = "net/minecraft/server/management/ServerConfigurationManager"
+_PLAYER = "net/minecraft/entity/player/EntityPlayer"
+_BUS = _FML + "eventhandler/EventBus"
+_FML_HANDLER = _FML + "FMLCommonHandler"
+_PHASE = "L" + _FML + "Mod$EventHandler;"
+_SUBSCRIBE = "L" + _FML + "eventhandler/SubscribeEvent;"
+_PHASE_TYPES = {f"{_EVENT}FML{old}Event": new for old, new in (
+    ("PreInitialization", "PreInit"), ("Initialization", "Init"), ("PostInitialization", "PostInit"),
+    ("ServerStarted", "Started"), ("ServerStopping", "Stopping"),
+)}
+_PLAYER_TYPES = {_PLAYER_EVENT + "$PlayerLoggedInEvent": "Login", _PLAYER_EVENT + "$PlayerLoggedOutEvent": "Logout"}
+_TYPES = {
+    **{owner: f"@Bridge${name}" for owner, name in _PHASE_TYPES.items()},
+    **{owner: f"@Bridge$LegacyPlayerEvent${name}" for owner, name in _PLAYER_TYPES.items()},
+    _PLAYER_EVENT: "@Bridge$LegacyPlayerEvent",
+    _FML + "Mod": "@Bridge$LegacyMod",
+    _FML + "Mod$EventHandler": "@Bridge$Lifecycle",
+    _FML + "eventhandler/SubscribeEvent": "@Bridge$Subscribe",
+    _FML_HANDLER: "@Bridge$Fml",
+    _BUS: "@Bridge$Bus",
+    _SERVER: "@Bridge$Server",
+    _MANAGER: "@Bridge$Players",
+    _PLAYER: "net/minecraft/world/entity/player/Player",
+    _PLAYER + "MP": "net/minecraft/server/level/ServerPlayer",
+}
+_MEMBERS = {
+    Symbol(_EVENT + "FMLPreInitializationEvent", "getModConfigurationDirectory", "()Ljava/io/File;"): "getModConfigurationDirectory",
+    Symbol(_FML_HANDLER, "instance", f"()L{_FML_HANDLER};"): "instance",
+    Symbol(_FML_HANDLER, "bus", f"()L{_BUS};"): "bus",
+    **{Symbol(_BUS, name, "(Ljava/lang/Object;)V"): name for name in ("register", "unregister")},
+    **{Symbol(owner, "player", f"L{_PLAYER};"): "player" for owner in (_PLAYER_EVENT, *_PLAYER_TYPES)},
+    **{Symbol(_MANAGER, name, "Ljava/util/List;"): "playerEntityList" for name in ("field_72404_b", "playerEntityList")},
+    **{Symbol(_SERVER, name, desc): mcp for srg, mcp, desc in (
+        ("func_71276_C", "getServer", f"()L{_SERVER};"),
+        ("func_71233_x", "getCurrentPlayerCount", "()I"),
+        ("func_71262_S", "isDedicatedServer", "()Z"),
+        ("func_71263_m", "initiateShutdown", "()V"),
+        ("func_71203_ab", "getConfigurationManager", f"()L{_MANAGER};"),
+    ) for name in (srg, mcp)},
+}
+_PLATFORM = ("java/lang/", "java/util/", "java/io/", "java/nio/charset/", "org/apache/logging/log4j/")
+_RESERVED = ("java/", "javax/", "jdk/", "sun/", "com/sun/", "net/minecraft/", "net/minecraftforge/", "net/neoforged/",
+             "cpw/mods/", "mcmodup_linked/", "org/objectweb/asm/", "org/apache/logging/")
+_DOCUMENT = re.compile(r"(?:META-INF/)?(?:license|readme|copying|notice)(?:[.][a-z0-9]+)?", re.I)
+_MANIFEST_KEYS = {"manifest-version", "implementation-title", "implementation-version", "implementation-vendor",
+                  "specification-title", "specification-version", "specification-vendor", "created-by", "built-by", "build-jdk",
+                  "build-jdk-spec"}
+
+
+@dataclass(frozen=True)
+class ExecutableConversion:
+    source_sha256: str
+    entrypoint: str
+    legacy_id: str
+    mod_id: str
+    version: str
+    name: str
+    description: str
+    authors: str
+    license: str
+    classes: tuple[str, ...]
+    platform: tuple[str, ...]
+    bindings: tuple[str, ...]
+    lifecycle: tuple[str, ...]
+    subscribers: tuple[str, ...]
+    documents: tuple[str, ...]
+    unbound_metadata_ids: tuple[str, ...] = ()
+
+    @property
+    def filename(self) -> str:
+        return f"{self.mod_id}-{self.version}-executable-preview-{MINECRAFT_VERSION}.jar"
+
+    @property
+    def package(self) -> str:
+        return f"mcmodup_linked.m_{self.mod_id}"
+
+    def report(self) -> dict:
+        return {"profile": PROFILE, "source_minecraft": SOURCE_VERSION, "source_mod_id": self.legacy_id,
+                "source_sha256": self.source_sha256, "entrypoint": self.entrypoint, "original_classes": list(self.classes),
+                "lifecycle_handlers": list(self.lifecycle), "event_subscribers": list(self.subscribers),
+                "bridged_members": list(self.bindings), "unbound_metadata_ids": list(self.unbound_metadata_ids),
+                "verification": "closed-archive-api-allowlist", "preview": True, "parity_verified": False,
+                "limitations": ["Only the listed Forge 1.7.10 server ABI is implemented, not the general Forge API.",
+                                "NeoForge common setup supplies the three FML setup phases for isolated mods; ordering with other mods is not verified.",
+                                "The legacy server player list is a read-only snapshot. Java, configuration, client and save behavior are not verified by staging."]}
+
+
+def _platform_reference(ref: Symbol) -> bool:
+    owner, name = ref.owner, ref.name
+    if (not owner.startswith(_PLATFORM) or owner.startswith(("java/lang/reflect/", "java/lang/foreign/")) or
+            owner in {"java/lang/ClassLoader", "java/lang/SecurityManager", "java/util/ServiceLoader"}):
+        return False
+    if owner == "java/lang/Class" and name not in {"", "desiredAssertionStatus"}:
+        return False
+    if owner.startswith("java/lang/invoke/") and name and (
+            owner != "java/lang/invoke/LambdaMetafactory" or name not in {"metafactory", "altMetafactory"}):
+        return False
+    return not (owner in {"java/lang/System", "java/lang/Runtime"} and name in {"load", "loadLibrary"})
+
+
+def _handler(class_name, name, desc, flags, annotations, root) -> tuple[str, str] | None:
+    annotations = [row for row in annotations if row.descriptor != "Ljava/lang/Deprecated;"]
+    if not annotations:
+        return None
+    label = f"{class_name}#{name}{desc}"
+    if len(annotations) != 1 or annotations[0].values or flags & (0x100 | 0x400):
+        raise InputError(f"unsupported executable annotation options at {label}")
+    kind = annotations[0].descriptor
+    if kind == _PHASE and class_name == root and desc in {f"(L{owner};)V" for owner in _PHASE_TYPES}:
+        return "lifecycle", label
+    if kind == _SUBSCRIBE and flags & 0x1 and not flags & 0x8 and desc in {f"(L{owner};)V" for owner in _PLAYER_TYPES}:
+        return "subscribe", label
+    raise InputError(f"no executable bridge for handler {label} ({kind})")
+
+
+def analyze(path: Path, version: str) -> ExecutableConversion:
+    if version != SOURCE_VERSION:
+        raise InputError(f"executable conversion currently needs exact Forge {SOURCE_VERSION} input")
+    if not path.is_file() or path.stat().st_size > MAX_TOTAL:
+        raise InputError("expected an original archive of at most 16 MiB")
+    before = file_digest(path)
+    with open_input(path) as original:
+        files = original.files
+        classes = class_entries(files)
+        if (original.warnings or len(files) > MAX_CLASSES + 32 or not 1 <= len(classes) <= MAX_CLASSES or
+                sum(not entry.is_dir() for entry in original.archive.infolist()) != len(files) or
+                sum(entry.file_size for entry in files.values()) > MAX_TOTAL or
+                len({name.casefold() for name in files}) != len(files)):
+            raise InputError("executable conversion needs a bounded archive with no skipped, duplicate or unsafe entries")
+        if any(owner.startswith(_RESERVED) or "/" not in owner for owner in classes):
+            raise InputError("the archive owns a reserved or unnamed Java package")
+        documents = []
+        resources = set(files) - set(classes.values())
+        if "META-INF/MANIFEST.MF" in resources:
+            for line in original.text("META-INF/MANIFEST.MF").splitlines():
+                if line.strip() and line.partition(": ")[0].casefold() not in _MANIFEST_KEYS:
+                    raise InputError(f"unsupported manifest hook or attribute {line.partition(':')[0]!r}")
+            resources.remove("META-INF/MANIFEST.MF")
+        for member in sorted(resources - {"mcmod.info"}):
+            if not _DOCUMENT.fullmatch(member):
+                raise InputError(f"no executable resource mapping for {member!r}")
+            original.read(member, 128 * 1024)
+            documents.append(member)
+        infos = []
+        for owner, member in classes.items():
+            data = original.read(member, CLASS_LIMIT)
+            if len(data) < 8 or data[4:6] != b"\0\0" or not 49 <= int.from_bytes(data[6:8], "big") <= 52:
+                raise InputError(f"{owner}: executable profile supports ordinary Java 5 through 8 class files")
+            info = read_class(data, capture_annotations=True)
+            if info.owner != owner or any(flag & 0x100 for flag in info.members.values()):
+                raise InputError(f"{owner}: class/path mismatch or native JVM method")
+            infos.append(info)
+        roots = [(info, ann.values) for info in infos for ann in info.annotations if ann.descriptor == LEGACY_MOD_ANNOTATION]
+        if len(roots) != 1:
+            raise InputError("executable conversion requires exactly one FML @Mod entrypoint")
+        root, values = roots[0]
+        if (not root.access & 0x1 or root.access & (0x200 | 0x400) or
+                not root.members.get(("<init>", "()V"), 0) & 0x1):
+            raise InputError("original entrypoint must expose a public no-argument constructor")
+        if (values.keys() - {"modid", "name", "version", "acceptedMinecraftVersions", "acceptableRemoteVersions", "dependencies"} or
+                any(not isinstance(value, str) for value in values.values()) or values.get("dependencies", "").strip() or
+                values.get("acceptedMinecraftVersions", "") not in {"", SOURCE_VERSION, f"[{SOURCE_VERSION}]"} or
+                values.get("acceptableRemoteVersions", "") not in {"", "*"}):
+            raise InputError("unmapped Forge dependency, version range, networking or loader option")
+        legacy_id, release = values.get("modid", ""), values.get("version", "")
+        mod_id = legacy_id.lower()
+        if not MOD_ID.fullmatch(mod_id) or mod_id in RESERVED or not VERSION.fullmatch(release):
+            raise InputError("legacy ID or version cannot be represented in NeoForge metadata")
+        meta, unbound = ModMetadata(""), ()
+        if "mcmod.info" in files:
+            text = original.text("mcmod.info")
+            rows = _read_metadata(text, "mcmod.info")
+            raw = json.loads(text)
+            raw = raw.get("modList", [raw]) if isinstance(raw, dict) else raw
+            bound = [(a, b) for a, b in zip(raw, rows) if b.mod_id == legacy_id]
+            if len(bound) > 1:
+                raise InputError("ambiguous FML metadata binding")
+            if bound:
+                props, meta = bound[0]
+                if (props.get("parent") or str(props.get("useDependencyInformation", "")).casefold() not in {"", "false"} or
+                        meta.minecraft not in {"", SOURCE_VERSION}):
+                    raise InputError("unsupported effective FML metadata dependencies or Minecraft declaration")
+            unbound = tuple(sorted({row.mod_id for row in rows if row.mod_id != legacy_id}))
+        platform, bindings, missing = set(), set(), set()
+        handlers = {"lifecycle": [], "subscribe": []}
+        for info in infos:
+            if any(ann.descriptor not in {LEGACY_MOD_ANNOTATION, "Ljava/lang/Deprecated;"} for ann in info.annotations):
+                raise InputError(f"no executable binding for a class annotation on {info.owner}")
+            if any(parent in _TYPES for parent in info.parents):
+                raise InputError(f"legacy platform subclassing is not supported: {info.owner}")
+            for (name, desc), annotations in sorted(info.member_annotations.items()):
+                if match := _handler(info.owner, name, desc, info.members[name, desc], annotations, root.owner):
+                    kind, label = match
+                    handlers[kind].append(label)
+            refs = info.references | {Symbol(owner) for _, desc in info.members for owner in DESCRIPTOR_CLASSES.findall(desc)}
+            for ref in refs:
+                if ref.owner in classes:
+                    continue
+                if ref.owner in _TYPES and (not ref.name or ref in _MEMBERS):
+                    if ref.name:
+                        bindings.add(ref.key)
+                elif _platform_reference(ref):
+                    platform.add(ref.owner)
+                else:
+                    missing.add(ref.key)
+        if missing:
+            detail = ", ".join(sorted(missing)[:10])
+            raise InputError(f"{len(missing)} unsupported JVM reference(s); no stubs generated: {detail}")
+        lifecycle = tuple(handlers["lifecycle"])
+        if not lifecycle or len(lifecycle) != len({label.partition("(")[2] for label in lifecycle}):
+            raise InputError("expected unambiguous legacy lifecycle handlers")
+    if before != file_digest(path):
+        raise InputError("original archive changed during executable analysis")
+    return ExecutableConversion(before, root.owner, legacy_id, mod_id, release, meta.name or values.get("name") or mod_id,
+                                meta.description, meta.authors, meta.license or "Original mod license applies (local conversion)",
+                                tuple(sorted(classes)), tuple(sorted(platform)), tuple(sorted(bindings)), lifecycle,
+                                tuple(sorted(handlers["subscribe"])), tuple(documents), unbound)
+
+
+def _tool(command: list[str], cwd: Path, description: str) -> None:
+    try:
+        result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, errors="replace", timeout=90)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise InputError(f"{description} failed: {exc}") from exc
+    if result.returncode:
+        raise InputError(f"{description} failed: {(result.stderr or result.stdout).strip()[:3500]}")
+
+
+def build(conversion: ExecutableConversion, original: Path, target: Path, runtime: InstanceRuntime, scratch: Path) -> Path:
+    if runtime.layout != "neoforge-server":
+        raise InputError("executable previews use the libraries of a stock NeoForge dedicated server installation")
+    java = require_jdk()
+    if file_digest(original) != conversion.source_sha256:
+        raise InputError("original archive changed before relinking")
+    library_paths = [target / path for path in runtime.files if path.endswith(".jar")]
+    library_paths.sort(key=lambda path: (not path.name.endswith("-server.jar"), path.name))
+    asm_paths = [path for path in library_paths if path.is_relative_to(target / "libraries/org/ow2/asm")]
+    if not any(path.name.startswith("asm-commons-") for path in asm_paths):
+        raise InputError("stock target's ASM commons library is missing from the server installation")
+    for path in library_paths:
+        if path.resolve() != path or file_digest(path) != runtime.files[path.relative_to(target).as_posix()]:
+            raise InputError(f"target library changed before executable conversion: {path.name}")
+    source_dir, classes_dir = scratch / "original-classes", scratch / "linked-classes"
+    resources = {}
+    with open_input(original) as archive:
+        for owner in conversion.classes:
+            path = source_dir / f"{owner}.class"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(archive.read(f"{owner}.class", CLASS_LIMIT))
+        resources = {name: archive.read(name, 128 * 1024) for name in conversion.documents}
+    if file_digest(original) != conversion.source_sha256:
+        raise InputError("original archive changed while reading classes")
+    mapping = scratch / "bindings.tsv"
+    bridge_path = conversion.package.replace(".", "/") + "/"
+    rows = [*(f"original\t{owner}" for owner in conversion.classes), *(f"platform\t{owner}" for owner in conversion.platform),
+            *(f"type\t{owner}\t{target.replace('@', bridge_path)}" for owner, target in sorted(_TYPES.items())),
+            *(f"member\t{ref.key}\t{name}" for ref, name in sorted(_MEMBERS.items()))]
+    mapping.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    relinker = scratch / "Relink.java"
+    relinker.write_bytes((TEMPLATES / "Relink.java").read_bytes())
+    _tool([java, "-Xmx256m", "-cp", os.pathsep.join(map(str, asm_paths)), str(relinker),
+           str(source_dir), str(classes_dir), str(mapping)], scratch, "Original class relinking")
+    if {p.relative_to(classes_dir).as_posix() for p in classes_dir.rglob("*.class")} != {f"{owner}.class" for owner in conversion.classes}:
+        raise InputError("executable relinker did not preserve the complete original class set")
+
+    bridge, entry = scratch / "Bridge.java", scratch / "Entrypoint.java"
+    bridge.write_text((TEMPLATES / "Bridge.java").read_text(encoding="utf-8").replace("@PACKAGE@", conversion.package), encoding="utf-8")
+    entry.write_text(f'''package {conversion.package};
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.common.Mod;
+@Mod("{conversion.mod_id}")
+public final class Entrypoint {{
+    public Entrypoint(IEventBus bus) {{ Bridge.install(bus, "{conversion.entrypoint.replace('/', '.')}"); }}
+}}
+''', encoding="utf-8")
+    _tool([_java_bin("javac"), "--release", "21", "-proc:none", "-encoding", "UTF-8", "-cp", os.pathsep.join(map(str, library_paths)),
+           "-d", str(classes_dir), str(bridge), str(entry)], scratch, "NeoForge bridge compilation")
+    meta = ModMetadata("", description=conversion.description, authors=conversion.authors)
+    metadata = _metadata(meta, conversion.mod_id, conversion.name, conversion.version, conversion.license)
+    resources["META-INF/neoforge.mods.toml"] = metadata.replace(f"[{NEOFORGE_VERSION},21.2)", f"[{NEOFORGE_VERSION}]").encode("utf-8")
+    resources[PROVENANCE] = (json.dumps(conversion.report(), indent=2, sort_keys=True) + "\n").encode("utf-8")
+    resources.update({path.relative_to(classes_dir).as_posix(): path.read_bytes() for path in classes_dir.rglob("*.class")})
+    out = scratch / conversion.filename
+    with ZipFile(out, "w") as jar:
+        for path, data in sorted(resources.items()):
+            jar.writestr(ZipInfo(path), data, compress_type=ZIP_DEFLATED)
+    return out

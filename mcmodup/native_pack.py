@@ -16,6 +16,7 @@ from . import MINECRAFT_VERSION, NEOFORGE_VERSION, SOURCE_VERSIONS
 from .audit import ModMetadata
 from .catalogs import PROFILES
 from .classfiles import CLASS_LIMIT, class_entries, read_class
+from . import executable_conversion as executable
 from .inputs import InputError, TEXT_LIMIT, open_input
 from .legacy_dependencies import LegacyDependencies, legacy_conflicts
 from .method_ports import PROVENANCE as METHOD_PROVENANCE
@@ -57,7 +58,7 @@ class NativeMod:
     private_libraries: tuple[PrivateLibrary, ...] = ()
     private_references: frozenset[str] = frozenset()
     embedded: tuple[str, ...] = ()
-    conversion: RecipeConversion | None = None
+    conversion: RecipeConversion | executable.ExecutableConversion | None = None
     resource_namespaces: frozenset[str] = frozenset()
 
 
@@ -103,7 +104,7 @@ def _native(path: Path, label: str, neoforge: str, installed: bool = False) -> N
         requirements = set()
         platform = {"minecraft": MINECRAFT_VERSION, "neoforge": neoforge}
         evidence = False
-        partial = bool({"META-INF/MCModUp-NOTICE.txt", RECIPE_PROVENANCE, METHOD_PROVENANCE}.intersection(entries))
+        partial = bool({"META-INF/MCModUp-NOTICE.txt", RECIPE_PROVENANCE, METHOD_PROVENANCE, executable.PROVENANCE}.intersection(entries))
         deps = data.get("dependencies", {})
         if not isinstance(deps, dict):
             raise InputError("Invalid NeoForge dependencies table")
@@ -243,6 +244,7 @@ class UpdateInventory:
     conversion_issues: dict[str, str] = field(default_factory=dict)
     allow_recipe_preview: bool = False
     original_only: bool = False
+    allow_executable_preview: bool = False
 
     def native_ids(self, item: LegacyEntry) -> set[str]:
         candidate = self.recipes.get(item.label)
@@ -274,6 +276,8 @@ class UpdateInventory:
                 status, reason = "installed", "Native builds are already in the target mods folder."
             elif not item.problem and ids and all(self.providers.get(key) for key in ids):
                 status, reason = "available", "Matching local NeoForge builds found. Select to check dependencies and add-ons."
+            elif conversion and isinstance(conversion.conversion, executable.ExecutableConversion):
+                status, reason = "executable-preview", "Relink original Java classes against the implemented Forge server event ABI. Not full parity."
             elif conversion:
                 count = len(conversion.conversion.recipes)
                 status = "recipe-preview"
@@ -289,15 +293,17 @@ class UpdateInventory:
                 status, reason = "blocked", item.problem or ("No matching local NeoForge build for " + ", ".join(missing) + "." if missing else
                                                             "No recognizable legacy mod IDs; automatic matching is unavailable.")
             if status == "blocked" and label in self.conversion_issues and self.build_options is None:
-                reason += " Automatic recipe conversion: " + self.conversion_issues[label]
+                kind = "bytecode" if self.allow_executable_preview else "recipe"
+                reason += f" Automatic {kind} conversion: " + self.conversion_issues[label]
             rows.append({"id": label, "name": item.name, "minecraft": item.version, "mods": list(item.ids),
                          "releases": {m.mod_id: m.version for m in item.audit.audit.mods if m.mod_id} if item.audit else {},
                          "native_ids": sorted(ids), "status": status, "reason": reason, "addons": len(self.addons.get(label, {})),
                          **({"source_build": recipe.recipe.describe()} if recipe else {}),
-                         **({"conversion": conversion.conversion.report()} if status == "recipe-preview" else {})})
+                         **({"conversion": conversion.conversion.report()} if status in {"recipe-preview", "executable-preview"} else {})})
         return {"source": self.source.name, "target": self.target.name, "minecraft": MINECRAFT_VERSION,
                 "neoforge": self.target_platform.neoforge, "source_build_mode": self.build_options is not None,
                 "allow_recipe_preview": self.allow_recipe_preview, "original_only": self.original_only,
+                "allow_executable_preview": self.allow_executable_preview,
                 "source_bin": self.source_platform.report(),
                 "target_bin": self.target_platform.report(), "rows": rows, "warnings": self.warnings, "target_issues": self.target_issues}
 
@@ -367,7 +373,10 @@ def _aliases(path: Path | None) -> dict[str, str]:
 
 def inventory(source: Path, target: Path, build_options: BuildOptions | None = None, *,
               approved_sources: dict[str, SourcePort] | None = None, id_map: Path | None = None,
-              allow_recipe_preview: bool = False, original_only: bool = False) -> UpdateInventory:
+              allow_recipe_preview: bool = False, original_only: bool = False,
+              allow_executable_preview: bool = False) -> UpdateInventory:
+    if allow_executable_preview and (not original_only or allow_recipe_preview):
+        raise InputError("Use --allow-executable-preview with --original-only, separately from --allow-recipe-preview.")
     if original_only and (build_options is not None or id_map is not None):
         raise InputError("--original-only cannot use --source-ports or --id-map.")
     if build_options and allow_recipe_preview:
@@ -459,23 +468,25 @@ def inventory(source: Path, target: Path, build_options: BuildOptions | None = N
     map_path = id_map.expanduser().resolve(strict=True) if id_map is not None else source / "mcmodup-updates.json"
     state = UpdateInventory(source, target, src_bin, dst_bin, entries, {}, providers, installed,
                             target_legacy, passthrough, {} if original_only else _aliases(map_path), warnings, issues,
-                            id_map=id_map, allow_recipe_preview=allow_recipe_preview, original_only=original_only)
+                            id_map=id_map, allow_recipe_preview=allow_recipe_preview, original_only=original_only,
+                            allow_executable_preview=allow_executable_preview)
     if build_options is None:
-        _with_recipe_conversions(state)
+        _with_automatic_conversions(state)
     state.addons, state.legacy_declarations, state.legacy_binary = _legacy_graph(entries, libraries, runtime_owners)
     return with_source_ports(state, build_options, approved_sources=approved_sources) if build_options else state
 
 
-def _with_recipe_conversions(state: UpdateInventory) -> None:
+def _with_automatic_conversions(state: UpdateInventory) -> None:
+    use_executable = state.allow_executable_preview
     for label, item in state.entries.items():
         ids = state.native_ids(item)
         if item.problem or not item.audit or not ids or all(state.providers.get(key) for key in ids):
             continue
         count = len(item.audit.classes)
         if not label.startswith("mods/"):
-            state.conversion_issues[label] = "The literal recipe converter does not handle coremods."
+            state.conversion_issues[label] = "Automatic conversion does not handle coremods."
             continue
-        if item.audit.corrupt_classes or count != 1:
+        if not use_executable and (item.audit.corrupt_classes or count != 1):
             state.conversion_issues[label] = (f"Indexed {count} classes ({item.audit.corrupt_classes} unreadable). "
                                               "Automatic translation supports only a single-class literal recipe archive, "
                                               "not general legacy bytecode.")
@@ -491,7 +502,7 @@ def _with_recipe_conversions(state: UpdateInventory) -> None:
                                               "When bin/ has another release, also use a matching versioned mods/ folder.")
             continue
         try:
-            conversion = analyze_recipes(item.path, item.version)
+            conversion = (executable.analyze if use_executable else analyze_recipes)(item.path, item.version)
             if state.aliases.get(conversion.mod_id, conversion.mod_id) != conversion.mod_id:
                 raise InputError("a replacement ID alias cannot rename an automatic conversion")
             if conversion.unbound_metadata_ids and runtime_version != item.version and not any(
@@ -499,16 +510,19 @@ def _with_recipe_conversions(state: UpdateInventory) -> None:
                 raise InputError("unbound mcmod.info rows cannot establish the original release; supply the installed runtime")
             # This archive's entire class/resource set was established above. Use
             # the actual FML binding, not orphan metadata IDs or inactive edges.
-            item.audit.audit.mods = [ModMetadata(item.audit.classes[next(iter(item.audit.classes))], conversion.legacy_id,
+            entry = conversion.entrypoint if use_executable else next(iter(item.audit.classes))
+            item.audit.audit.mods = [ModMetadata(item.audit.classes[entry], conversion.legacy_id,
                                                 conversion.name, conversion.version, item.version, conversion.description,
                                                 conversion.authors, conversion.license)]
             if state.providers.get(conversion.mod_id):
                 continue
             if state.target_platform.neoforge != NEOFORGE_VERSION:
-                raise InputError(f"Recipe previews require installed NeoForge {NEOFORGE_VERSION}.")
+                raise InputError(f"Automatic previews require installed NeoForge {NEOFORGE_VERSION}.")
             state.conversions[label] = NativeMod(Path(conversion.filename), f"convert/{label}",
                                                 {conversion.mod_id: conversion.version}, (), False, True,
-                                                conversion.sha256, conversion=conversion)
+                                                "" if use_executable else conversion.sha256, original=item.path,
+                                                classes=frozenset(conversion.classes) if use_executable else frozenset(),
+                                                conversion=conversion)
         except (InputError, OSError) as exc:
             state.conversion_issues[label] = str(exc)
 
@@ -620,6 +634,7 @@ class UpdatePlan:
         requirements, binary = self._legacy_evidence()
         resolution = replace(self.resolution, mods=tuple(self.mods)) if self.resolution else Resolution(tuple(self.mods))
         mode = ("native-source-build" if self.inventory.build_options else
+                "automatic-executable-preview" if any(isinstance(mod.conversion, executable.ExecutableConversion) for mod in self.mods) else
                 "automatic-recipe-preview" if any(mod.conversion for mod in self.mods) else
                 "original-only" if self.inventory.original_only else "native-neoforge")
         return {"schema_version": 1, "mode": mode, "original_only": self.inventory.original_only,
@@ -637,7 +652,7 @@ class UpdatePlan:
                 "legacy_selection_conflicts": self.legacy_selection_conflicts, "legacy_identity_splits": self.legacy_identity_splits,
                 "native_dependencies": dependency_report(resolution, self.inventory.providers), "provider_pins": self.provider_pins,
                 "files": [{"file": f"mods/{mod.path.name}", "from": mod.label, "ids": mod.ids,
-                           "sha256": None if mod.recipe and not self.native_builds else mod.sha256,
+                           "sha256": None if mod.recipe and not self.native_builds else mod.sha256 or None,
                            "action": ("build" if mod.recipe else "convert" if mod.conversion else
                                       "include-native" if mod.installed and not mod.ids.keys().isdisjoint(self.include_native) else
                                       "keep" if mod.installed and not self.output_pack else
@@ -770,12 +785,16 @@ def plan(inventory: UpdateInventory, selections: list[str], *, output_pack: bool
         else:
             artifact = inventory.conversions.get(label)
             if artifact is not None:
-                if not inventory.allow_recipe_preview or not output_pack or len(closure) != 1 or included:
-                    problems.append(f"{label!r}: this is a recipe preview, not a full-parity update. "
-                                    "Select this archive alone with --allow-recipe-preview and --output-pack.")
+                bytecode = isinstance(artifact.conversion, executable.ExecutableConversion)
+                kind = "executable" if bytecode else "recipe"
+                enabled = inventory.allow_executable_preview if bytecode else inventory.allow_recipe_preview
+                if not enabled or not output_pack or len(closure) != 1 or included:
+                    problems.append(f"{label!r}: this is an automatic {kind} preview, not a full-parity update. "
+                                    f"Select this archive alone with --allow-{kind}-preview and --output-pack.")
                     artifact = None
             elif label in inventory.conversion_issues and ids and not all(inventory.providers.get(key) for key in ids):
-                problems.append(f"{label!r}: recipe preview blocked: {inventory.conversion_issues[label]}")
+                kind = "executable" if inventory.allow_executable_preview else "recipe"
+                problems.append(f"{label!r}: {kind} preview blocked: {inventory.conversion_issues[label]}")
         if artifact is not None:
             for key in ids:
                 if key in forced and forced[key] is not artifact:
@@ -838,6 +857,8 @@ def plan(inventory: UpdateInventory, selections: list[str], *, output_pack: bool
     if output_pack and (selected or included):
         try:
             runtime = instance_runtime(inventory.target, inventory.target_platform)
+            if inventory.allow_executable_preview and runtime.layout != "neoforge-server":
+                problems.append("Executable previews require an installed NeoForge dedicated server, not a launcher-only target.")
         except (InputError, OSError) as exc:
             problems.append(f"Target instance runtime: {exc}")
     # Include originals built automatically to satisfy native dependencies as
@@ -1005,10 +1026,22 @@ def stage(update: UpdatePlan, output: Path) -> Path:
         path = update.inventory.source / label
         if path.resolve() != path or _digest(path) != checksum:
             raise InputError(f"Legacy input {label!r} changed during staging. Scan the pack and retry.")
-    if update.build_order:
-        # Keep dependency copies and all intermediate JARs outside the packs and the final output.
-        with tempfile.TemporaryDirectory(prefix="mcmodup-source-build-") as directory:
-            _write_stage(_materialize(update, Path(directory).resolve()), output)
+    bytecode = [mod for mod in update.mods if isinstance(mod.conversion, executable.ExecutableConversion)]
+    if update.build_order or bytecode:
+        # Finish compilation and check the resulting artifacts before copying any output.
+        with tempfile.TemporaryDirectory(prefix="mcmodup-build-") as directory:
+            scratch = Path(directory).resolve()
+            if bytecode:
+                candidate, = bytecode
+                jar = executable.build(candidate.conversion, candidate.original, update.inventory.target, update.runtime, scratch)
+                verified = _native(jar, candidate.label, update.inventory.target_platform.neoforge)
+                if (verified is None or not verified.partial or not verified.target_evidence or verified.ids != candidate.ids or
+                        verified.dependencies or not candidate.classes <= verified.classes):
+                    raise InputError("Executable output did not match its planned NeoForge metadata or original class inventory.")
+                built = replace(verified, conversion=candidate.conversion)
+                _write_stage(replace(update, mods=[built if mod is candidate else mod for mod in update.mods]), output)
+            else:
+                _write_stage(_materialize(update, scratch), output)
     else:
         _write_stage(update, output)
     return output
@@ -1021,7 +1054,7 @@ def _write_stage(update: UpdatePlan, output: Path) -> None:
         mods.mkdir()
         for mod in update.mods:
             dest = mods / mod.path.name
-            if mod.conversion:
+            if isinstance(mod.conversion, RecipeConversion):
                 dest.write_bytes(mod.conversion.jar)
                 checked = _native(dest, mod.label, update.inventory.target_platform.neoforge)
                 if checked is None or checked.ids != mod.ids or not checked.target_evidence or not checked.partial:

@@ -138,11 +138,13 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--allow-recipe-preview", action="store_true",
                              help="try automatic recipe translation for one original in a fresh --output-pack; not full parity")
         command.add_argument("--original-only", action="store_true",
-                             help="ignore native replacements; only stage generated previews with --allow-recipe-preview and --output-pack")
+                             help="ignore native replacements; stage only opted-in automatic previews in a fresh --output-pack")
         command.add_argument("--allow-preview-ports", action="store_true",
                              help="allow marked preview recipes with documented parity gaps (still requires GameTests)")
         command.add_argument("--build-timeout", type=int, default=1200, metavar="SECONDS",
                              help="Gradle timeout per source port (default: 1200)")
+    updater.add_argument("--allow-executable-preview", action="store_true",
+                         help="relink a supported Forge 1.7.10 server mod with --original-only and --output-pack; not full parity")
     updater.add_argument("--mod", action="append", default=[], metavar="ARCHIVE",
                          help="select a legacy archive by its relative path (repeatable); omit to list")
     updater.add_argument("--include-native", action="append", default=[], metavar="MOD_ID",
@@ -265,7 +267,8 @@ def main(argv: list[str] | None = None) -> int:
             options = (BuildOptions(args.source_ports[0], args.allow_preview_ports, args.build_timeout, tuple(args.source_ports[1:]))
                        if args.source_ports else None)
             state = native_pack.inventory(args.input, args.target or args.input, options, id_map=args.id_map,
-                                          allow_recipe_preview=args.allow_recipe_preview, original_only=args.original_only)
+                                          allow_recipe_preview=args.allow_recipe_preview, original_only=args.original_only,
+                                          allow_executable_preview=getattr(args, "allow_executable_preview", False))
             pins = native_pack.parse_pins(args.provider)
             new_pack = args.output_pack is not None
             destination = args.output_pack or args.output
@@ -297,8 +300,8 @@ def main(argv: list[str] | None = None) -> int:
                 if args.json:
                     print(json.dumps(report, indent=2))
                 else:
-                    if report["mode"] == "automatic-recipe-preview":
-                        print("Recipe preview only: generated from the original archive, without full parity.")
+                    if report["mode"] in {"automatic-recipe-preview", "automatic-executable-preview"}:
+                        print("Automatic preview only: generated from the original archive, without full parity.")
                     for path, related in report["auto_addons"].items():
                         print(f"Add-on {path!r}: {related['reason']}")
                     for conflict in report["legacy_version_conflicts"]:
