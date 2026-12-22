@@ -75,9 +75,9 @@ def reject_removed_java_member(root: Path, target: Path) -> None:
     notice("Target ABI negative", "A Java 8 member removed in Java 21 is rejected before writing any output.")
 
 
-def convert(root: Path) -> tuple[Path, dict]:
+def stage_original(root: Path, name: str, mod_id: str) -> tuple[Path, dict]:
     source, target, staged = root / "source", root / "target", root / "staged"
-    label = f"mods/{ORIGINAL}"
+    label = f"mods/{name}"
     assert list((source / "mods").iterdir()) == [source / label] and not list((target / "mods").iterdir())
     args = ("update-pack", source, "--target", target, "--original-only", "--mod", label, "--output-pack", staged)
     before = fingerprints(source, target)
@@ -88,12 +88,12 @@ def convert(root: Path) -> tuple[Path, dict]:
     assert report["original_only"] and report["mode"] == "automatic-executable-preview", report
     assert not (report["native_builds"] or report["connector_required"] or report["parity_verified"] or report["gameplay_verified"]), report
     artifact, = report["files"]
-    assert artifact["action"] == "convert" and artifact["from"] == f"convert/{label}" and set(artifact["ids"]) == {MOD_ID}
+    assert artifact["action"] == "convert" and artifact["from"] == f"convert/{label}" and set(artifact["ids"]) == {mod_id}
     output = staged / artifact["file"]
     assert list((staged / "mods").iterdir()) == [output] and file_digest(output) == artifact["sha256"]
     assert artifact["conversion"]["source_sha256"] == before[source / label]
     assert artifact["conversion"]["verification"] == "offline-target-abi"
-    assert not (staged / CONFIG).exists() and not (staged / "eula.txt").exists()
+    assert not (staged / "config").exists() and not (staged / "eula.txt").exists()
     with ZipFile(source / label) as old, ZipFile(output) as new:
         original_classes = class_entries(old.namelist())
         assert len(original_classes) > 1 and set(artifact["conversion"]["original_classes"]) == set(original_classes)
@@ -103,12 +103,8 @@ def convert(root: Path) -> tuple[Path, dict]:
             before_class, after_class = read_class(old.read(entry)), read_class(new.read(entry))
             assert before_class.owner == after_class.owner == owner
             assert len(before_class.members) == len(after_class.members), owner
-        assert len(artifact["conversion"]["lifecycle_handlers"]) == 3
-        assert len(artifact["conversion"]["event_subscribers"]) == 2
     assert fingerprints(source, target) == before
-    notice("Executable original converted", f"{len(original_classes)} original classes relinked. SHA-256 {artifact['sha256']}.")
-    no_unsupported_output(root, target)
-    reject_removed_java_member(root, target)
+    notice("Executable original converted", f"{mod_id}: {len(original_classes)} original classes relinked. SHA-256 {artifact['sha256']}.")
     return staged, report
 
 
@@ -181,7 +177,11 @@ def player_events(instance: Path, command: list[str], scratch: Path, runtime: di
 
 
 def main(root: Path) -> None:
-    modern, report = convert(root)
+    modern, report = stage_original(root, ORIGINAL, MOD_ID)
+    evidence = report["files"][0]["conversion"]
+    assert len(evidence["lifecycle_handlers"]) == 3 and len(evidence["event_subscribers"]) == 2
+    no_unsupported_output(root, root / "target")
+    reject_removed_java_member(root, root / "target")
     legacy = root / "legacy-instance"
     prepare(legacy, root / "source", VERSION)
     legacy_launch = legacy_command(VERSION, [])

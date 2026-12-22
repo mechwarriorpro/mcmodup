@@ -8,11 +8,16 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.OwnableEntity;
 import net.minecraft.world.entity.player.Player;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -36,7 +41,10 @@ public final class Bridge {
     @Retention(RetentionPolicy.RUNTIME) public @interface Subscribe {}
 
     public static final class PreInit {
+        private final String legacyId;
+        private PreInit(String legacyId) { this.legacyId = legacyId; }
         public File getModConfigurationDirectory() { return FMLPaths.CONFIGDIR.get().toFile(); }
+        public File getSuggestedConfigurationFile() { return new File(getModConfigurationDirectory(), legacyId + ".cfg"); }
     }
     public static final class Init {}
     public static final class PostInit {}
@@ -53,6 +61,36 @@ public final class Bridge {
             private Logout(Player player) { super(player); }
         }
     }
+
+    public static final class Forge {
+        public static final Bus EVENT_BUS = new Bus();
+        private Forge() {}
+    }
+
+    public static final class LegacyLivingHurt {
+        public final LivingEntity entityLiving;
+        public final DamageSource source;
+        private final LivingIncomingDamageEvent event;
+        private LegacyLivingHurt(LivingIncomingDamageEvent event) {
+            this.event = event;
+            entityLiving = event.getEntity();
+            source = event.getSource();
+        }
+        public void setCanceled(boolean canceled) { event.setCanceled(canceled); }
+    }
+
+    // Keep the original method declarations linkable on a dedicated runtime.
+    // These GUI events have no producer in the dedicated profile, just as legacy
+    // GuiConfig is not run on a dedicated server. No constructor or post API is exposed.
+    public static class ClientConfigEvent {
+        private ClientConfigEvent() {}
+        public static final class Changed extends ClientConfigEvent {
+            public final String modID;
+            private Changed(String modID) { this.modID = modID; }
+        }
+    }
+
+    public static Entity owner(OwnableEntity ownable) { return ownable.getOwner(); }
 
     public static final class Fml {
         private static final Fml INSTANCE = new Fml();
@@ -105,7 +143,7 @@ public final class Bridge {
         private Players(List<? extends Player> players) { playerEntityList = List.copyOf(players); }
     }
 
-    static void install(IEventBus bus, String entry) {
+    static void install(IEventBus bus, String entry, String legacyId) {
         final Object mod;
         try {
             mod = Class.forName(entry, true, Bridge.class.getClassLoader()).getConstructor().newInstance();
@@ -113,13 +151,14 @@ public final class Bridge {
             throw new IllegalStateException("Could not construct original mod " + entry, failure);
         }
         bus.addListener((FMLCommonSetupEvent event) -> event.enqueueWork(() -> {
-            phase(mod, new PreInit());
+            phase(mod, new PreInit(legacyId));
             phase(mod, new Init());
             phase(mod, new PostInit());
         }));
         NeoForge.EVENT_BUS.addListener((ServerStartedEvent event) -> phase(mod, new Started()));
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent event) -> phase(mod, new Stopping()));
         NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> Server.afterStop(event.getServer()));
+        NeoForge.EVENT_BUS.addListener((LivingIncomingDamageEvent event) -> Forge.EVENT_BUS.post(new LegacyLivingHurt(event)));
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedInEvent event) ->
                 Fml.instance().bus().post(new LegacyPlayerEvent.Login(event.getEntity())));
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent event) ->

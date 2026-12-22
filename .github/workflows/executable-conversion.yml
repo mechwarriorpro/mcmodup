@@ -11,6 +11,7 @@ on:
       - 'mcmodup/native_pack.py'
       - 'mcmodup/__main__.py'
       - 'tests/executable_conversion_smoke.py'
+      - 'tests/executable_combat_smoke.py'
       - 'tests/fixtures/*ExecutableSmoke.java'
       - 'tests/recipe_conversion_smoke.py'
       - 'tests/legacy_recipe_fixture.py'
@@ -21,9 +22,14 @@ permissions:
 jobs:
   original:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [lifecycle, combat]
     env:
       PYTHONPATH: .:tests
+      FIXTURE: ${{ matrix.fixture }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,13 +57,26 @@ jobs:
             fi
             printf '%s  %s\n' "$4" "$1" | "$3" --check
           }
-          download 'source/mods/sleepingserverstoppermod-forge-4.1.0+1.7.10.jar' 'https://github.com/MadaHaz/SleepingServerStopper/releases/download/v4.1.0/sleepingserverstoppermod-forge-4.1.0%2B1.7.10.jar' sha256sum 03f2673ca05d4dd806ae774a9537f4d3d3ba13bf73f6cdb53fc6317bc3173ce6
+          if [[ "$FIXTURE" == combat ]]; then
+            curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+              --retry 2 --max-time 60 --max-filesize 1000000 --user-agent 'mcmodup-runtime-ci/0.1 (mechwarriorpro/mcmodup)' \
+              'https://api.modrinth.com/v2/project/FTaA4pRW/version?game_versions=%5B%221.7.10%22%5D&loaders=%5B%22forge%22%5D' --output friendly-fire-releases.json
+            url=$(jq -er '[.[] | select(.version_number == "1.0.0") | .files[] | select(.filename == "FriendlyFire-1.7.10-1.0.0.jar") | .url] | if length == 1 then .[0] else error("Missing unique official Friendly Fire release") end' friendly-fire-releases.json)
+            [[ "$url" =~ ^https://cdn\.modrinth\.com/data/FTaA4pRW/versions/[A-Za-z0-9]+/FriendlyFire-1\.7\.10-1\.0\.0\.jar$ ]]
+            download source/mods/FriendlyFire-1.7.10-1.0.0.jar "$url" sha256sum a96a0040c72450bad239618f9cb5308742b803816498273c52722cd4a5274199
+          else
+            download 'source/mods/sleepingserverstoppermod-forge-4.1.0+1.7.10.jar' 'https://github.com/MadaHaz/SleepingServerStopper/releases/download/v4.1.0/sleepingserverstoppermod-forge-4.1.0%2B1.7.10.jar' sha256sum 03f2673ca05d4dd806ae774a9537f4d3d3ba13bf73f6cdb53fc6317bc3173ce6
+            download unsupported/mods/1.6.4/Minechem-1.6.4-5.0.5.FINAL.jar https://edge.forgecdn.net/files/2214/881/Minechem-1.6.4-5.0.5.FINAL.jar sha256sum 2443c7f91351f0e6c2323636be28a6fe8697704f20edf378dfe1a9d7a3070bea
+            download unsupported/mods/1.7.10/Minechem-1.7.10-5.0.5.394.jar https://edge.forgecdn.net/files/2230/655/Minechem-1.7.10-5.0.5.394.jar sha256sum ea802167b760d43828a0648de3727a58d5c1f7737613123ae49f2743188cdae7
+          fi
           download source/bin/minecraft.jar https://piston-data.mojang.com/v1/objects/e80d9b3bf5085002218d4be59e668bac718abbc6/client.jar sha1sum e80d9b3bf5085002218d4be59e668bac718abbc6
           download source/bin/modpack.jar https://maven.minecraftforge.net/net/minecraftforge/forge/1.7.10-10.13.4.1614-1.7.10/forge-1.7.10-10.13.4.1614-1.7.10-universal.jar sha1sum 25fd97f72beca728112256938e03e8105b1b78cc
           cp -r source/bin unsupported/bin
-          download unsupported/mods/1.6.4/Minechem-1.6.4-5.0.5.FINAL.jar https://edge.forgecdn.net/files/2214/881/Minechem-1.6.4-5.0.5.FINAL.jar sha256sum 2443c7f91351f0e6c2323636be28a6fe8697704f20edf378dfe1a9d7a3070bea
-          download unsupported/mods/1.7.10/Minechem-1.7.10-5.0.5.394.jar https://edge.forgecdn.net/files/2230/655/Minechem-1.7.10-5.0.5.394.jar sha256sum ea802167b760d43828a0648de3727a58d5c1f7737613123ae49f2743188cdae7
           download installer.jar https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.267/neoforge-21.1.267-installer.jar sha256sum 25bbe66e82205abeccdfd23bdac61e6a8e9ff1333885f3c9f31d392a5ec97e60
           java -jar installer.jar --installServer target > install.log 2>&1 || { tail -60 install.log; exit 1; }
       - name: Run the automatic linker and compare actual dedicated-server behavior
+        if: ${{ matrix.fixture == 'lifecycle' }}
         run: python -m executable_conversion_smoke "$RUNNER_TEMP/executable-conversion"
+      - name: Run the automatic linker and compare combat under three configs
+        if: ${{ matrix.fixture == 'combat' }}
+        run: python -m executable_combat_smoke "$RUNNER_TEMP/executable-conversion"
