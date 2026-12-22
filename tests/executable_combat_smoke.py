@@ -21,7 +21,8 @@ ARTIFACT = "FriendlyFire-1.7.10-1.0.0.jar"
 SHA256 = "a96a0040c72450bad239618f9cb5308742b803816498273c52722cd4a5274199"
 MOD_ID = "friendlyfire"
 CONFIG = Path("config/friendlyfire.cfg")
-CASES = {"owner_pet", "stranger_pet", "adult", "baby", "baby_no_attacker", "sneaking_owner_pet", "sneaking_baby"}
+CASES = {"owner_pet", "stranger_pet", "adult", "baby", "baby_no_attacker", "sneaking_owner_pet", "sneaking_baby",
+         "cooldown_first", "cooldown_same_strength", "cooldown_extra_damage"}
 
 
 def install_probe(instance: Path, scratch: Path, runtime: dict | None = None) -> None:
@@ -70,26 +71,24 @@ def main(root: Path) -> None:
     install_probe(modern, root / "modern-combat-probe", runtime)
     legacy_launch = legacy_command(VERSION, [])
     modern_launch = shlex.split(runtime["launch"]["unix"])
-    matches, mismatches = 0, []
+    matches = 0
     with ThreadPoolExecutor(max_workers=2) as pool:
         for label, pets, babies in (("default", True, False), ("both-enabled", True, True), ("pets-disabled", False, True)):
             original = pool.submit(play, legacy, legacy_launch, old=True, pets=pets, babies=babies, default=label == "default")
             converted = pool.submit(play, modern, modern_launch, old=False, pets=pets, babies=babies, default=label == "default")
-            expected = dict.fromkeys(CASES, 2.0)
+            expected = dict.fromkeys(CASES, (2.0, "true"))
+            expected["cooldown_same_strength"] = (0.0, "false")
             if pets:
-                expected["owner_pet"] = 0.0
+                expected["owner_pet"] = expected["cooldown_first"] = (0.0, "true")
                 if babies:
-                    expected["baby"] = 0.0
+                    expected["baby"] = (0.0, "true")
             old, new = original.result(), converted.result()
-            assert {k: v[0] for k, v in old.items()} == expected, (label, "Forge", old, expected)
-            assert {k: v[0] for k, v in new.items()} == expected, (label, "NeoForge", new, expected)
+            assert old == expected, (label, "Forge", old, expected)
+            assert new == expected, (label, "NeoForge", new, expected)
             matches += len(expected)
-            mismatches.extend((label, key, old[key][1], new[key][1]) for key in sorted(CASES) if old[key][1] != new[key][1])
     assert file_digest(modern_jar) == report["files"][0]["sha256"]
-    notice("Combat health and config outcomes matched", f"{matches} actual damage calls, under default, both-enabled and pets-disabled configurations.")
-    if mismatches:
-        notice("Combat parity difference", "Attack result differs despite equal health loss: " + "; ".join(
-            f"{scenario}/{case}: Forge {old}, NeoForge {new}" for scenario, case, old, new in mismatches))
+    notice("Combat health, hit acceptance and config outcomes matched",
+           f"{matches} real damage calls per runtime including cooldown, under default, both-enabled and pets-disabled configurations.")
 
 
 if __name__ == "__main__":

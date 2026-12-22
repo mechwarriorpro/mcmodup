@@ -17,6 +17,7 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.common.damagesource.DamageContainer;
 import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
@@ -70,13 +71,12 @@ public final class Bridge {
     public static final class LegacyLivingHurt {
         public final LivingEntity entityLiving;
         public final DamageSource source;
-        private final LivingIncomingDamageEvent event;
-        private LegacyLivingHurt(LivingIncomingDamageEvent event) {
-            this.event = event;
-            entityLiving = event.getEntity();
-            source = event.getSource();
+        private boolean canceled;
+        private LegacyLivingHurt(LivingEntity entity, DamageSource source) {
+            entityLiving = entity;
+            this.source = source;
         }
-        public void setCanceled(boolean canceled) { event.setCanceled(canceled); }
+        public void setCanceled(boolean canceled) { this.canceled = canceled; }
     }
 
     // Keep the original method declarations linkable on a dedicated runtime.
@@ -107,11 +107,14 @@ public final class Bridge {
         public synchronized void unregister(Object listener) {
             listeners.removeIf(existing -> existing == listener);
         }
+        private synchronized boolean isEmpty() { return listeners.isEmpty(); }
         private void post(Object event) {
             final List<Object> snapshot;
             synchronized (this) { snapshot = List.copyOf(listeners); }
             for (Object listener : snapshot) {
                 for (Method method : listener.getClass().getMethods()) {
+                    // The only admitted subscription options are NORMAL and receiveCanceled=false.
+                    if (event instanceof LegacyLivingHurt hurt && hurt.canceled) return;
                     if (method.isAnnotationPresent(Subscribe.class) && takes(method, event)) invoke(listener, method, event);
                 }
             }
@@ -158,11 +161,24 @@ public final class Bridge {
         NeoForge.EVENT_BUS.addListener((ServerStartedEvent event) -> phase(mod, new Started()));
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent event) -> phase(mod, new Stopping()));
         NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> Server.afterStop(event.getServer()));
-        NeoForge.EVENT_BUS.addListener((LivingIncomingDamageEvent event) -> Forge.EVENT_BUS.post(new LegacyLivingHurt(event)));
+        NeoForge.EVENT_BUS.addListener(Bridge::armHurtCallback);
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedInEvent event) ->
                 Fml.instance().bus().post(new LegacyPlayerEvent.Login(event.getEntity())));
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent event) ->
                 Fml.instance().bus().post(new LegacyPlayerEvent.Logout(event.getEntity())));
+    }
+
+    private static void armHurtCallback(LivingIncomingDamageEvent event) {
+        if (Forge.EVENT_BUS.isEmpty()) return;
+        // The legacy hook is in damageEntity, *after* the cooldown/attack has
+        // been accepted. Cancelling the incoming event would instead reject
+        // the attack itself. Use the damage reduction callback once mitigation
+        // is reached. The target computes armor reduction before this callback.
+        event.addReductionModifier(DamageContainer.Reduction.ARMOR, (container, reduction) -> {
+            final var legacy = new LegacyLivingHurt(event.getEntity(), container.getSource());
+            Forge.EVENT_BUS.post(legacy);
+            return legacy.canceled ? container.getNewDamage() : reduction;
+        });
     }
 
     private static boolean takes(Method method, Object event) {

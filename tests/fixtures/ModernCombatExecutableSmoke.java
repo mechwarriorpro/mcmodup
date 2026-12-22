@@ -43,6 +43,11 @@ public final class ModernCombatExecutableSmoke {
                 owner.setShiftKeyDown(true);
                 hit("sneaking_owner_pet", wolf(world, owner), owner);
                 hit("sneaking_baby", cow(world, true), owner);
+                owner.setShiftKeyDown(false);
+                Wolf cooling = wolf(world, owner);
+                hit("cooldown_first", cooling, owner);
+                hit("cooldown_same_strength", cooling, stranger);
+                hit("cooldown_extra_damage", cooling, stranger, 4F);
             } finally {
                 players.remove(owner);
                 players.remove(stranger);
@@ -69,10 +74,12 @@ public final class ModernCombatExecutableSmoke {
         return cow;
     }
 
-    private static void hit(String name, LivingEntity victim, ServerPlayer actor) {
+    private static void hit(String name, LivingEntity victim, ServerPlayer actor) { hit(name, victim, actor, 2F); }
+
+    private static void hit(String name, LivingEntity victim, ServerPlayer actor, float amount) {
         DamageSource source = actor == null ? victim.damageSources().generic() : actor.damageSources().playerAttack(actor);
         float before = victim.getHealth();
-        boolean accepted = victim.hurt(source, 2F);
+        boolean accepted = victim.hurt(source, amount);
         float lost = before - victim.getHealth();
         System.out.println("MCMODUP_COMBAT_EXEC_CASE " + name + " " + lost + " " + accepted);
     }

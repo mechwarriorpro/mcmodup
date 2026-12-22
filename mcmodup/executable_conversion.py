@@ -158,8 +158,8 @@ class ExecutableConversion:
         if self.inactive_client_handlers:
             limitations.append("Client GUI notification handlers are retained but inactive on a dedicated server. Clients are unsupported.")
         if any(binding.startswith(_HURT + "#") for binding in self.bindings):
-            limitations.append("LivingHurtEvent is bridged at incoming damage, earlier than legacy Forge. "
-                               "Health protection can match while hit return values, knockback and event order differ.")
+            limitations.append("LivingHurtEvent cancellation is applied during target armor reduction, after accepting the hit. "
+                               "Armor effects and event order are not equivalent to the legacy pre-armor hook.")
         if any(binding.startswith(_CONFIG + "#") for binding in self.bindings):
             limitations.append("Only flat boolean Forge .cfg categories are implemented. Other config syntax is rejected.")
         return {"profile": PROFILE, "side": "dedicated-server", "source_minecraft": SOURCE_VERSION, "source_mod_id": self.legacy_id,
@@ -211,11 +211,15 @@ def analyze(path: Path, version: str) -> ExecutableConversion:
     with open_input(path) as original:
         files = original.files
         classes = class_entries(files)
-        if (original.warnings or len(files) > MAX_CLASSES + 32 or not 1 <= len(classes) <= MAX_CLASSES or
-                sum(not entry.is_dir() for entry in original.archive.infolist()) != len(files) or
-                sum(entry.file_size for entry in files.values()) > MAX_TOTAL or
+        if (original.warnings or sum(not entry.is_dir() for entry in original.archive.infolist()) != len(files) or
                 len({name.casefold() for name in files}) != len(files)):
-            raise InputError("executable conversion needs a bounded archive with no skipped, duplicate or unsafe entries")
+            raise InputError("executable conversion requires a complete archive with no skipped, duplicate or unsafe entries")
+        if not 1 <= len(classes) <= MAX_CLASSES:
+            raise InputError(f"executable conversion supports 1–{MAX_CLASSES} class files (found {len(classes)})")
+        size = sum(entry.file_size for entry in files.values())
+        if size > MAX_TOTAL or len(files) > MAX_CLASSES + 32:
+            raise InputError(f"executable archive exceeds the profile's input bound: {size:,} expanded bytes and {len(files):,} entries; "
+                             f"limit {MAX_TOTAL:,} bytes and {MAX_CLASSES + 32:,} entries")
         if any(owner.startswith(_RESERVED) or "/" not in owner for owner in classes):
             raise InputError("the archive owns a reserved or unnamed Java package")
         documents = []

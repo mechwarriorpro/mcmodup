@@ -3,6 +3,7 @@ package @PACKAGE@;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -32,7 +33,10 @@ public final class ForgeConfig {
             }
             Map<String, Property> properties = null;
             StringBuilder comments = new StringBuilder();
-            for (String part : Files.readAllLines(path, StandardCharsets.UTF_8)) {
+            final byte[] data;
+            try (var stream = Files.newInputStream(path)) { data = stream.readNBytes(MAX_BYTES + 1); }
+            if (data.length > MAX_BYTES) throw unsupported();
+            for (String part : StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString().lines().toList()) {
                 final String line = part.strip().replaceFirst("^\\uFEFF", "");
                 final var heading = CATEGORY.matcher(line);
                 final var prop = PROPERTY.matcher(line);
@@ -91,11 +95,12 @@ public final class ForgeConfig {
             text.append('}').append(eol).append(eol).append(eol);
         });
         try {
-            if (Files.isSymbolicLink(path) || text.length() > MAX_BYTES) throw unsupported();
+            final byte[] data = text.toString().getBytes(StandardCharsets.UTF_8);
+            if (Files.isSymbolicLink(path) || data.length > MAX_BYTES) throw unsupported();
             Files.createDirectories(path.getParent());
             final Path temp = Files.createTempFile(path.getParent(), ".mcmodup-", ".cfg");
             try {
-                Files.writeString(temp, text, StandardCharsets.UTF_8);
+                Files.write(temp, data);
                 try {
                     Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 } catch (AtomicMoveNotSupportedException unavailable) {

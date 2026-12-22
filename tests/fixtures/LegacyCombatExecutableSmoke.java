@@ -29,6 +29,11 @@ public final class LegacyCombatExecutableSmoke {
                 mc("entity.Entity").getMethod("func_70095_a", boolean.class).invoke(owner, true);
                 hit("sneaking_owner_pet", wolf(world, owner), owner);
                 hit("sneaking_baby", cow(world, true), owner);
+                mc("entity.Entity").getMethod("func_70095_a", boolean.class).invoke(owner, false);
+                Object cooling = wolf(world, owner);
+                hit("cooldown_first", cooling, owner);
+                hit("cooldown_same_strength", cooling, stranger);
+                hit("cooldown_extra_damage", cooling, stranger, 4F);
             } finally {
                 players.remove(owner);
                 players.remove(stranger);
@@ -63,13 +68,15 @@ public final class LegacyCombatExecutableSmoke {
         return cow;
     }
 
-    private static void hit(String name, Object victim, Object actor) throws Exception {
+    private static void hit(String name, Object victim, Object actor) throws Exception { hit(name, victim, actor, 2F); }
+
+    private static void hit(String name, Object victim, Object actor, float amount) throws Exception {
         Class<?> damage = mc("util.DamageSource"), living = mc("entity.EntityLivingBase");
         Object source = actor == null ? damage.getField("field_76377_j").get(null)
                 : damage.getMethod("func_76365_a", mc("entity.player.EntityPlayer")).invoke(null, actor);
         java.lang.reflect.Method health = living.getMethod("func_110143_aJ");
         float before = (Float) health.invoke(victim);
-        Object accepted = living.getMethod("func_70097_a", damage, float.class).invoke(victim, source, 2F);
+        Object accepted = living.getMethod("func_70097_a", damage, float.class).invoke(victim, source, amount);
         float lost = before - (Float) health.invoke(victim);
         System.out.println("MCMODUP_COMBAT_EXEC_CASE " + name + " " + lost + " " + accepted);
     }
