@@ -79,6 +79,19 @@ By default, the group also needs an independent combined client/dedicated-server
 
 Use `--allow-unverified-preview` only to try the group without complete evidence. It never skips a failed check from a supplied observer. Combined checks establish that the exact new JARs were exercised together; they don't replace the per-mod checks against the originals or prove that integrations match.
 
+## Run the same eight-original benchmark with your model
+
+Use the original archive pins and layout from the [mixed-pack workflow](../.github/workflows/mixed-legacy-pack.yml). The benchmark takes a private fixture directory containing `voltz.zip` and the downloaded files under `legacy/mods/`. It verifies the eight input hashes and calls `rewrite-pack` without native controls or reviewed source ports:
+
+```sh
+PYTHONPATH=.:tests python -m ai_mixed_pack_benchmark ./mixed-pack-fixture \
+  --vineflower /tools/vineflower.jar --api-base http://127.0.0.1:11434/v1 \
+  --model YOUR_MODEL --oracle /tools/observe-mod --pack-oracle /tools/observe-pack \
+  -o ./mixed-pack-rewrite
+```
+
+It reports how many originals passed the configured individual gates and how many were staged together. Neither count is a full-parity score. The [deterministic `update-pack` modes](native-pack-updates.md) still have their own separate benchmark.
+
 ## Current limits
 
-A rewrite still builds against stock NeoForge, not other generated providers. The tool reports dependencies it can't port and doesn't automatically discover or implement every necessary runtime probe, migrate legacy saves, or verify every behavior. The integration workflow uses a scripted endpoint for repeatable checks, not evidence that a live model can fully port either Minechem release or the mixed pack. The deterministic `update-pack` modes are separate from this backend.
+A rewrite still builds against stock NeoForge, not other generated providers. The tool reports dependencies it can't port and doesn't automatically discover or implement every necessary runtime probe, migrate legacy saves, or verify every behavior. The integration workflow uses a scripted endpoint for repeatable build and runtime checks on a small synthetic original, not evidence that a live model can fully port either Minechem release or the mixed pack. Its client probe checks the candidate's baked sprite and original bytes, not a side-by-side comparison against a legacy client.

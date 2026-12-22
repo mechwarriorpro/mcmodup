@@ -27,6 +27,10 @@ PROVENANCE = "META-INF/mcmodup/ai-rewrite.json"
 REPORT = "rewrite-report.json"
 JAVA_PATH = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_$][A-Za-z0-9_$]*[.]java")
 RESERVED = {"minecraft", "neoforge", "forge", "legacyconnector", "fml", "java"}
+JAVA_KEYWORDS = frozenset("abstract assert boolean break byte case catch char class const continue default do double else enum "
+                          "extends final finally float for goto if implements import instanceof int interface long native new "
+                          "package private protected public return short static strictfp super switch synchronized this throw "
+                          "throws transient try void volatile while true false null".split())
 VERSION = "1.0.0-ai-preview"
 MAX_FILES = 1_200
 MAX_GENERATED = 4 * 1024 * 1024
@@ -310,7 +314,10 @@ def _dependencies(static: dict) -> tuple[dict, list[str]]:
 
 def _native_identity(mod: PackMod, override: str | None) -> tuple[list[str], str]:
     ids = sorted({row.mod_id for row in mod.audit.mods if row.mod_id})
-    native_id = override or (ids[0].lower() if len(ids) == 1 else "")
+    # Legacy Forge allowed modules such as Parent|child within one archive.
+    # Keep all original IDs in the inventory, but give the new archive one namespace.
+    roots = {id_.split("|", 1)[0].lower() for id_ in ids}
+    native_id = override or (next(iter(roots)) if len(roots) == 1 else "")
     if not MOD_ID.fullmatch(native_id) or native_id in RESERVED:
         raise InputError(f"Supply an unambiguous native --mod-id (found original IDs: {ids!r})")
     return ids, native_id
@@ -343,7 +350,7 @@ def _rewrite(pack: ModPack, mod: PackMod, options: Options, model: Model, java: 
         raise InputError("Original changed or decompilation is incomplete; no implementation request was made")
     sources = {name: (decomp.output / "sources" / name).read_text(encoding="utf-8") for name in index["source_files"]}
     chunks = _chunks(sources, options.context_chars)
-    package = f"mcmodup.generated.{native_id}"
+    package = f"mcmodup.escaped.{native_id}_mod" if native_id in JAVA_KEYWORDS else f"mcmodup.generated.{native_id}"
     context = {"source_minecraft": old_version, "legacy_ids": ids, "original_sha256": checksum,
                "target_minecraft": MINECRAFT_VERSION, "target_neoforge": NEOFORGE_VERSION,
                "target_mod_id": native_id, "target_package": package}

@@ -146,6 +146,20 @@ print(json.dumps({{'schema_version': 1, 'minecraft': '1.21.1', 'neoforge': '21.1
         self.assertFalse((self.output / "mods").exists())
         self.assertEqual(list(self.output.rglob("*-ai-preview.jar")), [])
 
+    def test_one_original_with_legacy_submodules_gets_one_native_namespace(self):
+        name = "mods/multi-module.jar"
+        self.versions[name] = "1.7.10"
+        fixture = jar(self.pack / name, **{
+            "example/Legacy.class": fixture_class("example/Legacy", annotation={"modid": "Example", "acceptedMinecraftVersions": "[1.7.10]"}),
+            "example/Child.class": fixture_class("example/Child", annotation={"modid": "Example|part", "acceptedMinecraftVersions": "[1.7.10]"}),
+        })
+        self.hashes[name] = digest(fixture)
+        report = self.convert(selections=[name], opts=replace(self.options, allow_preview=True, oracle=None))
+        row, = report["originals"]
+        self.assertEqual((row["native_id"], row["status"]), ("example", "staged"))
+        with ZipFile(self.output / row["staged_path"]) as output:
+            self.assertEqual(json.loads(output.read(PROVENANCE))["legacy_ids"], ["Example", "Example|part"])
+
     def test_combined_runtime_mismatch_blocks_even_with_preview_opt_in(self):
         report = self.convert(combined=self.fake_combined(missing_client_mod=True), opts=replace(self.options, allow_preview=True))
         self.assertFalse(report["ready"])

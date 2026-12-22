@@ -14,6 +14,7 @@ public final class LegacyRewriteContent {
         Object marker = type.newInstance();
         type.getMethod("func_77625_d", int.class).invoke(marker, 17);
         type.getMethod("func_77655_b", String.class).invoke(marker, "archiveMarker");
+        type.getMethod("func_111206_d", String.class).invoke(marker, "ai_rewrite_fixture:marker");
         GameRegistry.class.getMethod("registerItem", type, String.class).invoke(null, marker, "marker");
     }
 }

@@ -4,7 +4,9 @@ The HTTP model is scripted for deterministic CI. Neither the model reply nor the
 registry probes are part of the updater, and the probe mods never ship in the JAR.
 """
 
+import argparse
 import base64
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -18,8 +20,8 @@ from zipfile import ZipFile
 
 from mcmodup.audit import ModMetadata
 from mcmodup.native_pack import _native
-from mcmodup.port import _metadata
-from mcmodup.rewrite import PROVENANCE
+from mcmodup.port import _build_gradle, _metadata, write_workspace
+from mcmodup.rewrite import PROVENANCE, REPORT
 from mcmodup.runtime import discover, file_digest, instance_runtime
 from legacy_recipe_fixture import legacy_command, prepare, run_server
 from recipe_conversion_smoke import FIXTURES, compile_probe, notice
@@ -30,7 +32,7 @@ ENTRY = f"mcmodup/generated/{MOD}/PortedMod.java"
 ART = f"assets/{MOD}/textures/items/marker.png"
 MODERN_ART = f"assets/{MOD}/textures/item/marker.png"
 LOCALE = f"assets/{MOD}/lang/en_US.lang"
-PIXEL = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+sYi0AAAAASUVORK5CYII=")
+PIXEL = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAHElEQVR4nGNgGDTAdMfU/6TgUQNGDRiuBgwYAADyzWigENfBsAAAAABJRU5ErkJggg==")
 
 
 def target_runtime(server: Path) -> dict:
@@ -194,9 +196,53 @@ public final class PortedMod {
            f"Candidate SHA-256 {file_digest(artifact)}. No live inference or client-parity claim.")
 
 
+def check_client(root: Path) -> None:
+    report = json.loads((root / "generated" / REPORT).read_bytes())
+    artifact = root / "generated" / report["artifact"]["path"]
+    checksum = report["artifact"]["sha256"]
+    assert file_digest(artifact) == checksum
+    workspace = root / "installed-client"
+    namespace = "mcmodup_rewrite_client"
+    fixture = FIXTURES / "ModernRewriteClientProbe.java"
+    write_workspace(workspace, {
+        "gradle.properties": "org.gradle.jvmargs=-Xmx2G\n",
+        "settings.gradle": f"rootProject.name = '{namespace}'\n",
+        "build.gradle": _build_gradle(namespace, "mcmodup.rewriteprobe", "1.0.0") + f"""
+neoForge.runs.named('client') {{
+    gameDirectory = project.file('run')
+    jvmArgument '-Xmx3G'
+    systemProperty 'mcmodup.rewrite.item', '{MOD}:marker'
+}}
+""",
+        "src/main/resources/META-INF/neoforge.mods.toml": _metadata(ModMetadata(""), namespace, "Rewrite asset test", "1.0.0", "Unlicense"),
+        f"src/main/java/mcmodup/rewriteprobe/{fixture.name}": fixture.read_bytes(),
+        f"run/mods/{artifact.name}": artifact.read_bytes(),
+        "run/options.txt": "lang:en_us\n",
+    })
+    result = subprocess.run(["./gradlew", "--no-daemon", "--console=plain", "--max-workers=2", "runClient"], cwd=workspace,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=420)
+    evidence = workspace / "run/rewrite-client-evidence.json"
+    if result.returncode or not evidence.is_file():
+        lines = result.stdout.splitlines()
+        issues = ["\n".join(lines[i:i + 4]) for i, line in enumerate(lines) if "error:" in line or "MCMODUP_REWRITE_CLIENT_FAIL" in line]
+        raise AssertionError("\n".join(issues[:5]) + "\n" + result.stdout[-2200:])
+    with ZipFile(artifact) as jar:
+        assert jar.read(MODERN_ART) == PIXEL
+    expected = sha256(PIXEL).hexdigest()
+    measured = json.loads(evidence.read_bytes())
+    assert measured == {"sprite": f"{MOD}:item/marker", "texture_sha256": expected, "name": "Archive Marker"}, measured
+    assert file_digest(workspace / "run/mods" / artifact.name) == checksum
+    notice("Native client observed original artwork", f"The staged candidate's baked item used sprite {measured['sprite']} "
+           f"with original PNG SHA-256 {expected} and original label {measured['name']!r}. Not a legacy-client comparison.")
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scratch", type=Path)
+    parser.add_argument("--client", action="store_true", help="inspect the already staged candidate on a NeoForge client")
+    args = parser.parse_args()
     try:
-        check(Path(sys.argv[1]).resolve())
+        (check_client if args.client else check)(args.scratch.resolve())
     except Exception as error:
         notice("AI rewrite smoke failed", str(error)[-5000:])
         raise

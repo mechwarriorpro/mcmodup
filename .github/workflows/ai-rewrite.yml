@@ -54,3 +54,5 @@ jobs:
           java -jar installer.jar --installServer target > install.log 2>&1 || { tail -60 install.log; exit 1; }
       - name: Decompile, repair a native build, and compare the live registries
         run: python -m ai_rewrite_smoke "$RUNNER_TEMP/ai-rewrite"
+      - name: Observe the preserved texture in the staged NeoForge client's baked item
+        run: xvfb-run -a python -m ai_rewrite_smoke "$RUNNER_TEMP/ai-rewrite" --client
