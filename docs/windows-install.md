@@ -18,7 +18,7 @@ To remove the application, use **Settings → Apps → Installed apps → MCModU
 
 ## Build the installer from source (maintainers)
 
-Use x64 CPython 3.13.17 and Inno Setup 6 on Windows. From the checkout:
+Use x64 CPython 3.13.17 and Inno Setup 6 on Windows. Run the install/uninstall smoke test only on a clean Windows profile or VM. From the checkout:
 
 ```powershell
 python -m pip install --only-binary=:all: --require-hashes -r packaging/windows/requirements.txt

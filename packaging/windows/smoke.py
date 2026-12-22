@@ -112,17 +112,48 @@ def check_desktop(executable: Path, root: Path) -> None:
             process.wait(timeout=10)
 
 
+def check_uninstall(uninstaller: Path, log: Path, *removed: Path) -> None:
+    setup_command(uninstaller, log)
+    # Inno starts a copy of its uninstaller in a temporary directory, then
+    # exits the process we launched. Wait for the copy to finish removing the
+    # application and close its log before checking and cleaning up.
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        if log.is_file() and not any(path.exists() for path in (uninstaller, *removed)):
+            try:
+                log.rename(log.with_stem("uninstall-finished"))
+            except PermissionError:
+                pass
+            else:
+                return
+        time.sleep(0.2)
+    remaining = [str(path) for path in (uninstaller, *removed) if path.exists()]
+    raise AssertionError(f"Uninstall did not finish; files remaining: {remaining}")
+
+
 def check(installer: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="mcmodup installer smoke ") as scratch:
+    import winreg
+
+    app_id = "{e75edbcf-59ac-413a-864f-3fda24ac442c}"
+    registry_key = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{app_id}_is1"
+    for scope in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(scope, registry_key):
+                raise ValueError("Use a clean Windows profile without an existing MCModUp install")
+        except FileNotFoundError:
+            pass
+    group = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/MCModUp"
+    shortcuts = (group / "MCModUp.lnk", group / "MCModUp Command Prompt.lnk")
+    if any(path.exists() for path in shortcuts):
+        raise ValueError("Use a clean Windows profile without existing MCModUp shortcuts")
+    with tempfile.TemporaryDirectory(prefix="mcmodup installer smoke ", ignore_cleanup_errors=True) as scratch:
         root = Path(scratch)
         install = root / "MCModUp Test App"
         setup_command(installer, root / "install.log", "/SP-", f"/DIR={install}")
         cli = install / "mcmodup.exe"
         desk = install / "MCModUp-Desktop.exe"
         assert (install / "Notices/Python.txt").is_file() and desk.is_file() and cli.is_file()
-        group = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/MCModUp"
-        shortcut = group / "MCModUp.lnk"
-        assert shortcut.is_file(), shortcut
+        assert all(path.is_file() for path in shortcuts), shortcuts
         assert run(cli, root, "--version").strip() == f"MCModUp {version()}"
         help_text = run(cli, root, "--help")
         assert "rewrite-mod" in help_text and "rewrite-pack" in help_text and "pack-ui" in help_text
@@ -134,8 +165,7 @@ def check(installer: Path) -> None:
         check_workbench(cli, root)
         check_desktop(desk, root)
         uninstaller, = install.glob("unins*.exe")
-        setup_command(uninstaller, root / "uninstall.log")
-        assert not cli.exists() and not desk.exists() and not shortcut.exists()
+        check_uninstall(uninstaller, root / "uninstall.log", cli, desk, *shortcuts)
         assert (out / wrapper).is_file(), "Uninstall must leave generated workspaces alone"
     print("Windows x64 setup, installed CLI and desktop, local workbench, staging, and uninstall passed.", flush=True)
 
