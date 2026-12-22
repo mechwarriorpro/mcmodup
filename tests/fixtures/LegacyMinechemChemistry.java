@@ -148,7 +148,7 @@ final class LegacyMinechemChemistry {
         for (Map.Entry<String, List<String>> row : byItem.entrySet()) {
             List<String> values = row.getValue();
             Collections.sort(values);
-            for (int i = 0; i < values.size(); i++) resultRows.put(row.getKey() + "@" + (i + 1), values.get(i));
+            for (int i = 0; i < values.size(); i++) resultRows.put(row.getKey() + "/" + (i + 1), values.get(i));
         }
         output("minechem-machine-crafting.txt", resultRows);
         return resultRows.size();
