@@ -39,6 +39,18 @@ Do not install the old mods or the separate native previews alongside this JAR. 
 
 The Creative FE Supply has no survival recipe and is for testing. In creative, use a compatible chargeable item on it to charge that item. Ordinary FE suppliers from other NeoForge mods can feed supported machines; legacy RF/UE integrations are not provided.
 
+## Minechem survival crafting
+
+Both releases' Decomposer and Synthesizer use **iron ingots** and their own **Atomic Manipulator**. Craft the Decomposer as `III / IAI / IRI` and the Synthesizer as `IRI / IAI / IDI` (`I` iron ingot, `A` local manipulator, `R` redstone dust, `D` diamond). Craft the microscope lens by stacking convex, concave, convex; craft the microscope as `_LI / _PI / III` (`_` empty, `L` local microscope lens, `P` glass pane). For a concave lens, use `G_G / GGG / G_G`; for a convex lens, use `_G_ / GGG / _G_`.
+
+| Ingredient in a shared grid | FINAL or .394 installed alone | .394 with FINAL installed (including this JAR) |
+| --- | --- | --- |
+| Atomic Manipulator center, surrounded by eight pistons | Iron block | Copper block |
+| `G` in the basic lenses and the second ingredient with a book for a Chemist's Journal | Glass block | Glass pane |
+| Blank ingredient in a blueprint, with a diamond or diamond block | Paper | Empty Map |
+
+The blueprints and reactors require a linked or one-JAR build. FINAL always uses its original inputs. The six .394 alternatives let the same crafting table reach both releases without either recipe taking the other's result. The two machines use the original iron recipes even when both releases are present. The recipes and their limits are [measured separately](legacy-parity.md#machine-crafting-and-progression).
+
 ## Minechem FINAL synthesizer
 
 1. Make an **Atomic Manipulator** from eight pistons around an iron block. For the Synthesizer, use `IRI / IAI / IDI`, with iron ingots (`I`), redstone dust (`R`), the manipulator (`A`), and a diamond (`D`). This recipe belongs to `minechem_chemistry`, not .394.
@@ -48,12 +60,22 @@ The Creative FE Supply has no survival recipe and is for testing. In creative, u
 
 Sided item insertion can reach storage while idle; once ready, non-top faces show the result and the top still shows storage. Withdrawal automation defaults to off. To allow it, set `allowAutomation = true` in the configuration file `minechem_chemistry-synthesis.toml` for the world, then reload the world. This option is independent of .394. The journal and ghosts are never automation slots. Keep a backup and empty any earlier preview Synthesizers before upgrading; the timed-preview block entity data is not migrated.
 
+### .394 power and machine settings
+
+With the world stopped, edit the `.394` server config under the instance's `config` directory, or put a world-specific copy in `<world>/serverconfig`.
+
+- `minechem_chemistry_394-power.toml`: `enable = false` makes .394 decomposition, synthesis and fission free. Fusion still requires **more than** its configured cost in storage, but doesn't spend it. The file also sets the FE receive packet, four storage limits and the process costs. The original key `costSythesisMultiplier` retains its spelling. A .394 wall holds one packet, sends it to a linked core when it has room, and spends only the accepted amount in paid mode.
+- `minechem_chemistry_394-machines.toml`: `allowAutomation = false` stops item insertion and extraction through .394 Synthesizer faces and linked reactor walls. Their menus, the Decomposer's ports, and FE are unchanged. With automation on, a fission wall accepts input on all faces except the bottom, which supplies output. A fusion wall takes the left input from north or south and the right input from east or west; only its bottom supplies output. A detached wall or the .394 core itself cannot transfer items by pipe.
+- `decomposeFluidChemicals = false` in the same machine file leaves .394's chemical fluids registered, fillable and drainable, but prevents the Decomposer from processing them. Vanilla water and lava still decompose from the tank, and chemical-filled buckets still use their item recipes.
+
+Both machine switches default to `true`. None of these settings changes FINAL. See the [Forge configuration replay](legacy-parity.md#394-power-and-machine-settings) for trigger and payment boundaries.
+
 ## Minechem chemical gameplay
 
 | | 5.0.5 FINAL · `minechem_chemistry` | 5.0.5.394 · `minechem_chemistry_394` |
 |---|---|---|
 | Recovered tubes | 113 elements, 147 molecules | 113 elements, 173 molecules |
-| Decomposer | 347 mapped rules. Includes per-item chance rolls and the original buffered emission. Plain water conversion retains the strict 144 mB boundary. | 1,146 mapped rules. Includes chance, alternatives and weighted recursion. Pays 1,000 FE on intake; the saved 5,000 mB tank accepts one local chemical fluid, water, or lava. |
+| Decomposer | 347 mapped rules. Includes per-item chance rolls and the original buffered emission. Plain water conversion retains the strict 144 mB boundary. | 1,147 mapped rules. Includes chance, alternatives and weighted recursion. Pays 1,000 FE on intake; the saved 5,000 mB tank accepts one local chemical fluid, water, or lava. |
 | Synthesizer | 301 ordered registrations, including a recipe above the original capacity. Regular and bulk withdrawal have distinct costs. | 399 recipes, including both sides of the leucine/isoleucine tie. A regular click takes one batch; bulk only pays for batches that fit. |
 | In-game effects | 147 original drink outcomes; 36 coating and 23 food-matching profiles. A new food dose replaces the old one. | 52 effect profiles, also eligible to coat and spike with settings enabled. A new food dose appends. |
 
@@ -109,21 +131,23 @@ Both infusers animate the installed elements around the tool. .394's **?** butto
 
 ## Minechem blueprint projectors and reactors
 
-These are separate builds of the same in-game machines, not cross-compatible inventories. Use a projector, blueprint and reactor blocks from the **same release**. In survival, concave and convex lenses make the projector and microscope lenses. Paper plus a diamond makes a Fission Blueprint; paper plus a diamond block makes a Fusion Blueprint. If both releases are loaded, use a blank map instead of paper and glass panes instead of glass blocks for the **.394** blueprint and basic lens recipes. The recipe inputs are otherwise identical in the two originals, and the crafting grid cannot select between identical recipes by mod ID.
+Use a projector, blueprint and reactor blocks from the **same release**. Follow the [survival recipes above](#minechem-survival-crafting) for the lenses and the blank blueprint ingredient. A diamond selects a Fission Blueprint; a diamond block selects a Fusion Blueprint.
 
 1. Place the Blueprint Projector while looking toward a clear site, then insert a blueprint. The first unfinished vertical slice appears as replaceable ghost blocks. Fill the ghosts with matching Reactor Casings and Coils one slice at a time. The **5×5×5 fission** shell uses 98 coils; the **13×5×13 fusion** structure uses 181 casings and 241 coils. Leave required air cells and the core location empty. Retrieving the blueprint clears its ghosts, not placed blocks. When the structure is ready, the projector forms the core. Use the core or a linked wall to open it.
 2. **FINAL:** For fission, put fluorine in the input and a uranium tube in the fuel slot. On an eligible tick it consumes one of each and yields two beryllium tubes. For fusion, place hydrogen in both input slots and a Nether Star in the fuel slot. The first successful batch yields helium and changes the fuel into a Fusion Star; repeat use adds wear. Neither core takes FE in this release.
-3. **.394:** Supply FE to a core or linked reactor wall. The buffer holds 100,000 FE at up to 100 FE per receive call. Fluorine fission costs 900 FE, payable at exactly 900. Hydrogen plus hydrogen fusion costs 200 FE but starts only **above** 200. With an open output, lithium yields two hydrogen tubes in .394; FINAL consumes the lithium and uranium without producing a tube.
+3. **.394:** Supply FE to a core or linked reactor wall. By default, a core holds 100,000 FE and a wall holds 100 FE; both accept up to 100 FE per receive call. Fluorine fission costs 900 FE, payable at exactly 900. Hydrogen plus hydrogen fusion costs 200 FE but starts only **above** 200. With an open output, lithium yields two hydrogen tubes in .394; FINAL consumes the lithium and uranium without producing a tube.
 
 [Exact-runtime comparison](https://github.com/mechwarriorpro/mcmodup/actions/runs/44486851624): the Forge probes matched both full blueprint grids, measured the fission ghost slices (25 then 16), removed the blueprint, built a core, and exercised each release’s distinct reaction and cost rules. The native build uses these shapes and rules but deliberately doesn't overwrite an occupied core location, load remote chunks, or overflow a native item stack. It imports original menu textures and sound, not the original animated projector renderer or menu tabs.
 
 ## Verified build
 
-The [pinned Forge jobs](https://github.com/mechwarriorpro/mcmodup/actions/runs/44541415918) re-observed the local fluid registries, 85 .394 fluid controls, radiation and storage, 36 Polytool mining rows per release, 63 FINAL and 64 .394 combat rows, ore interop, and original extraction behavior. In .394, either regular click took 16 stone for 300 RF; shift-click took 48 for 900 RF. With room for only 16 stone, the old menu still spent 900 RF. The native menu fixes that loss.
+The [pinned Forge jobs](https://github.com/mechwarriorpro/mcmodup/actions/runs/51027254523) re-observed both crafting registries (17 rows per release), 466 .394 ore-dictionary rows, and 37 custom .394 power controls, including wall buffering. The [later .394 run](https://github.com/mechwarriorpro/mcmodup/actions/runs/51029955585/job/157551123962) also matched 102 automation and fluid-setting observations. The original replays exercised the two releases' distinct synthesis and extraction behavior. In .394, either regular click took 16 stone for 300 RF; shift-click took 48 for 900 RF. With room for only 16 stone, the old menu still spent 900 RF. The native menu fixes that loss.
 
-The [one-JAR run](https://github.com/mechwarriorpro/mcmodup/actions/runs/44542095438/job/135622842332) for `749dce1` passed **98 component GameTests, 85 staged tests and one separate config-boot test** on NeoForge 21.1.267. The JAR booted as the only mod on a stock dedicated server. The staged tests covered ore tags and fresh terrain, fluids and decay, synthesis, and Polytool mining, combat and transfer. The separate boot disabled FINAL's uranium conversion without removing either ore.
+The [standalone NeoForge boots](https://github.com/mechwarriorpro/mcmodup/actions/runs/51029955393/job/157551123550) passed all 11 original progression grids per release. The [linked pack run](https://github.com/mechwarriorpro/mcmodup/actions/runs/51029955405/job/157551123258) checked the original and paired recipes, plus continued mod isolation alongside unmodified Multipart and CodeChickenLib.
 
-The connected client rendered both Polytool orbits, opened .394's help tab, synced an actual survival hit and Neon in each release, and synced a 125 mB iron fill. It also moved an overdue stack from a leaded chest to its cursor and then its hotbar, receiving three protactinium tubes and the localized warning. The tested JAR's SHA-256 was `33bbdc9d99e62d54849c2d267af2a492610967f912e8d4ff65e9bd3a4cd3685c` (linked FINAL `1.3.15-partial`, .394 `1.4.15-partial`). The [standalone converter](https://github.com/mechwarriorpro/mcmodup/actions/runs/44542095505/job/135622842881) passed at FINAL `1.3.12-partial` and .394 `1.3.13-partial`. Use the report beside your own build for its hash. These runs do not establish full parity or an original-client visual match.
+The [one-JAR run](https://github.com/mechwarriorpro/mcmodup/actions/runs/51029955404/job/157551123264) for `0815502` passed **100 component GameTests, 87 staged tests, and 24 tests across three config boots** on NeoForge 21.1.267. The JAR booted by itself on a stock server. The settings boots disabled FINAL's uranium conversion without removing either ore. Paid and free .394 profiles checked FE costs, packets, capacities and wall transfer. With item automation and chemical-fluid decomposition disabled, the tests checked all Synthesizer and reactor faces, confirmed that manual synthesis and item decomposition still worked, and saved, reloaded and drained unprocessed iron fluid.
+
+The connected client rendered both Polytool orbits, opened .394's help tab, synced Neon applied by an actual survival hit in each release, and synced a 125 mB iron fill. It also moved an overdue stack from a leaded chest to its cursor and then its hotbar, receiving three protactinium tubes and the localized warning. That JAR's SHA-256 was `a0776a3d7b6cc820bc0088ff60757a94707050fba9425a402a9423ccb9de7c74` (linked FINAL `1.3.17-partial`, .394 `1.4.20-partial`). Use the report beside your own build for its hash. These runs do not establish full parity or an original-client visual match.
 
 ## What is still missing
 

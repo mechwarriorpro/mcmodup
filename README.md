@@ -52,7 +52,7 @@ The updater can reuse selected executable methods from exact originals. The [pai
 `convert-jar` takes the original mod JAR and a pack folder or archive. With JDK 21 and Gradle, it recovers data and icons from the legacy binary and compiles **new** NeoForge Java code. The explicitly partial profiles are:
 
 - **Minechem 1.6.4:** chemistry catalog, powered synthesis and decomposition, and research for the recovered recipes.
-- **Minechem 1.7.10 5.0.5.394:** checksum-pinned catalog, 199 decomposition rules (including a plain-water tank), and 182 stable ghost-grid synthesis recipes, and microscope/journal research for supported items under a separate mod ID.
+- **Minechem 1.7.10 5.0.5.394:** checksum-pinned catalog, 1,144 mapped decomposition rules, a chemical-fluid tank, and 399 ghost-grid synthesis recipes. This profile has its own mod ID, original machine recipes when installed alone, microscope and journal research, and configurable FE and automation.
 - **Thaumcraft 4 1.7.10:** aspect items and crafting.
 
 None replaces the original mod, loads original saves, or supports original add-ons. Atomic Science and ICBM do not have a `convert-jar` profile.
