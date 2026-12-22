@@ -70,8 +70,9 @@ final class LegacyMinechemMachineRules394 {
             LegacyMinechemPower394.charge(tile, 375);
             machine.getMethod("func_145845_h").invoke(tile);
             Object tank = machine.getField("tank").get(tile);
+            int remaining = tank == null ? 0 : stack.getField("amount").getInt(tank);
             rows.put("disabled_fluid_" + names[i], (fluidRecipe.invoke(null, sample) != null) + "/" + simulated + "/" + accepted + "/"
-                + tank.getClass().getMethod("getFluidAmount").invoke(tank) + "/" + LegacyMinechemPower394.energy(tile));
+                + remaining + "/" + LegacyMinechemPower394.energy(tile));
         }
         Class<?> chemical = type("minechem.item.MinechemChemicalType"), bucket = type("minechem.item.bucket.MinechemBucketHandler");
         Class<?> elements = type("minechem.item.element.ElementEnum");
